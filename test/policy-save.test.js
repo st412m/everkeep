@@ -71,7 +71,7 @@ test('a subdirectory that changes only its mode shares the trash above', async (
   assert.equal(read('a'), cli);
   assert.equal(cli, markerOf({ readonly: false, overwrite: 'free' }));
   const pol = P.policyForDir(R.resolveSafe(J('a')), R.root, new Map());
-  assert.equal(P.describePolicy(pol, J('a')), `Policy: overwrite=free, trash=.vault-trash in ${V}, auto-purge after 14 d — own marker (${J('a', '.vault-policy')})`);
+  assert.equal(P.describePolicy(pol, J('a')), `Policy: overwrite=free, trash=.vault-trash in ${V}, auto-purge after 14 d - own marker (${J('a', '.vault-policy')})`);
   // trash_file from it lands in the trash of the root.
   const t = await S.handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'trash_file', arguments: { path: J('a', 'note.md'), rev: rev('note\n') } } });
   assert.ok(!t.result.isError, t.result.content[0].text);

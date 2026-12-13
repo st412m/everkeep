@@ -45,7 +45,7 @@ test('no marker anywhere: unrestricted', () => {
   assert.equal(p.readonly, false);
   assert.equal(p.overwrite, 'free');
   assert.equal(p.source, null);
-  assert.equal(P.describePolicy(p, J('free')), 'Policy: none — unrestricted (no .vault-policy marker above this directory).');
+  assert.equal(P.describePolicy(p, J('free')), 'Policy: none - unrestricted (no .vault-policy marker above this directory).');
 });
 
 test('fields are inherited one by one', () => {
@@ -65,7 +65,7 @@ test('fields are inherited one by one', () => {
   assert.equal(d.retention_days, 14);
   assert.equal(d.source, J('wiki/locked'));
   assert.equal(P.describePolicy(d, J('wiki/locked/deeper')),
-    `Policy: read-only, trash=.vault-trash in ${J('wiki')}, auto-purge after 14 d — inherited from ${J('wiki/locked/.vault-policy')}`);
+    `Policy: read-only, trash=.vault-trash in ${J('wiki')}, auto-purge after 14 d - inherited from ${J('wiki/locked/.vault-policy')}`);
 });
 
 test('a broken marker locks its whole subtree, valid markers below included', () => {
@@ -76,7 +76,7 @@ test('a broken marker locks its whole subtree, valid markers below included', ()
     assert.ok(p.error, rel);
     assert.equal(p.readonly, true);
     assert.equal(p.overwrite, 'never');
-    assert.ok(P.describePolicy(p, J(rel)).startsWith('⚠ Policy: BROKEN MARKER — zone locked (read-only, no deletion). '));
+    assert.ok(P.describePolicy(p, J(rel)).startsWith('⚠ Policy: BROKEN MARKER - zone locked (read-only, no deletion). '));
   }
   fs.mkdirSync(J('dirmarker/.vault-policy'), { recursive: true });
   assert.match(policyOf('dirmarker').error, /is not a regular file/);

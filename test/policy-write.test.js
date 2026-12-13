@@ -81,7 +81,7 @@ test('broken markers: repair advice names the editor and the disk', () => {
   for (const [mode, editor] of [['off', OFF], ['ha-ingress', HA]]) {
     P.setEditorMode(mode);
     const bad = P.policyForDir(R2.resolveSafe(path.join(d, 'bad')), R2.root, new Map());
-    assert.ok(bad.error.endsWith(`The zone is locked (read-only, no deletion) until the file is fixed — edit it with ${editor}, or fix the file on disk.`), bad.error);
+    assert.ok(bad.error.endsWith(`The zone is locked (read-only, no deletion) until the file is fixed - edit it with ${editor}, or fix the file on disk.`), bad.error);
     const dm = P.policyForDir(R2.resolveSafe(path.join(d, 'dirmarker')), R2.root, new Map());
     assert.ok(dm.error.endsWith(`makes the zone unreadable. Remove it on disk.`), dm.error);
   }

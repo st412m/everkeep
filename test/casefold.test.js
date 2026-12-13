@@ -117,7 +117,7 @@ test('.VAULT-POLICY as a directory in the path is refused; the zone keeps its po
   assert.deepEqual(fs.readdirSync(J('wiki', 'deep')), ['page.md']);
   assert.equal(fs.readFileSync(J('wiki', '.vault-policy'), 'utf8'), MARKER);
   const r = await call('list_directory', { path: J('wiki', 'deep') });
-  assert.equal(r.text.split('\n')[0], `Policy: overwrite=rev, trash=.vault-trash in ${J('wiki')} — inherited from ${J('wiki', '.vault-policy')}`);
+  assert.equal(r.text.split('\n')[0], `Policy: overwrite=rev, trash=.vault-trash in ${J('wiki')} - inherited from ${J('wiki', '.vault-policy')}`);
   const w = await call('write_file', { path: J('wiki', 'deep', 'fresh.md'), content: 'fresh\n' });
   assert.ok(!w.isError && w.text.startsWith('Written: '), w.text);
 });
@@ -171,7 +171,7 @@ test('trash_file lands in the existing trash; the zone keeps overwrite=rev, no o
   assert.ok(!r.isError, r.text);
   assert.ok(fs.readdirSync(J('wiki', '.VAULT-TRASH')).some(n => n.startsWith('page__trash-')));
   r = await call('list_directory', { path: J('wiki') });
-  assert.equal(r.text.split('\n')[0], `Policy: overwrite=rev, trash=.vault-trash — own marker (${J('wiki', '.vault-policy')})`);
+  assert.equal(r.text.split('\n')[0], `Policy: overwrite=rev, trash=.vault-trash - own marker (${J('wiki', '.vault-policy')})`);
   assert.ok(!r.text.includes('looks like a trash directory'), r.text);
   r = await call('write_file', { path: J('wiki', 'note.md'), content: 'changed\n' });
   assert.ok(r.isError && r.text.includes('requires its current rev'), r.text);

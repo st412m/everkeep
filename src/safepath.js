@@ -196,7 +196,7 @@ function createResolver(rootPath, { windows = process.platform === 'win32' } = {
     const head = resolved.split(path.sep).slice(0, ROOT.split(path.sep).length).join(path.sep);
     let same = false;
     try { same = head !== ROOT && samePath(head, ROOT); } catch {}
-    return new Error(`PATH_OUTSIDE_VAULT: ${p}` + (same ? ` (the vault is ${ROOT} — spell the path with that prefix)` : ''));
+    return new Error(`PATH_OUTSIDE_VAULT: ${p}` + (same ? ` (the vault is ${ROOT} - spell the path with that prefix)` : ''));
   }
 
   function make(p) {
@@ -211,7 +211,7 @@ function createResolver(rootPath, { windows = process.platform === 'win32' } = {
   // existing ancestor is resolved instead.
   function resolveSafe(p) {
     if (typeof p !== 'string' || !p) throw new Error('path must be a non-empty string');
-    if (windows && /^[\\/]{2}[?.][\\/]/.test(p)) throw new Error(`PATH_WINDOWS_NAME: ${p} — the \\\\?\\ and \\\\.\\ prefixes are not accepted`);
+    if (windows && /^[\\/]{2}[?.][\\/]/.test(p)) throw new Error(`PATH_WINDOWS_NAME: ${p} - the \\\\?\\ and \\\\.\\ prefixes are not accepted`);
     const resolved = path.resolve(p);
     if (!inside(resolved, ROOT)) throw outside(p, resolved);
     if (windows) {
@@ -219,7 +219,7 @@ function createResolver(rootPath, { windows = process.platform === 'win32' } = {
       for (const seg of path.relative(ROOT, resolved).split(path.sep)) {
         if (!seg) continue;
         const why = windowsNameProblem(seg) || (isShortAlias(dir, seg) && 'an 8.3 short name; use the full name');
-        if (why) throw new Error(`PATH_WINDOWS_NAME: ${p} — "${seg}": ${why}`);
+        if (why) throw new Error(`PATH_WINDOWS_NAME: ${p} - "${seg}": ${why}`);
         dir = path.join(dir, seg);
       }
     }

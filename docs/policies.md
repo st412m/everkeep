@@ -26,7 +26,7 @@ Markers are read on every tool call, with no cache between calls, so a change ap
 A directory reached through a symlink inside the vault follows the policy of the place the symlink points to, and that place's trash. The policy line in a listing then ends with where the path resolves:
 
 ```text
-Policy: read-only, no trash (deletion not available) — inherited from /vault/raw/.vault-policy (via symlink: resolves to /vault/raw/ha)
+Policy: read-only, no trash (deletion not available) - inherited from /vault/raw/.vault-policy (via symlink: resolves to /vault/raw/ha)
 ```
 
 ## Modes
@@ -52,7 +52,7 @@ everkeep policy set wiki --mode rev --trash --purge-days 30 --vault /home/me/not
 
 ```text
 Saved: /home/me/notes/wiki/.vault-policy
-Policy: overwrite=rev, trash=.vault-trash, auto-purge after 30 d — own marker (/home/me/notes/wiki/.vault-policy)
+Policy: overwrite=rev, trash=.vault-trash, auto-purge after 30 d - own marker (/home/me/notes/wiki/.vault-policy)
 ```
 
 `set` takes `--mode readonly|rev|free|never`, and optionally `--trash [NAME]` or `--no-trash`, and `--purge-days N` or `--no-purge`. What you do not give keeps the value in force at that directory.
@@ -60,11 +60,11 @@ Policy: overwrite=rev, trash=.vault-trash, auto-purge after 30 d — own marker 
 `everkeep policy show [DIR]` prints the policy in force at `DIR` (default: the vault root) and every marker at and below it:
 
 ```text
-Policy: none — unrestricted (no .vault-policy marker above this directory).
+Policy: none - unrestricted (no .vault-policy marker above this directory).
 
 Markers at and below /home/me/notes:
-Policy: read-only, no trash (deletion not available) — own marker (/home/me/notes/raw/.vault-policy)
-Policy: overwrite=rev, trash=.vault-trash, auto-purge after 30 d — own marker (/home/me/notes/wiki/.vault-policy)
+Policy: read-only, no trash (deletion not available) - own marker (/home/me/notes/raw/.vault-policy)
+Policy: overwrite=rev, trash=.vault-trash, auto-purge after 30 d - own marker (/home/me/notes/wiki/.vault-policy)
 ```
 
 `everkeep policy clear DIR` removes the marker of `DIR`; the directory follows the rule above it again:
@@ -85,7 +85,7 @@ everkeep policy set wiki/drafts --mode free --vault /home/me/notes
 
 ```text
 Saved: /home/me/notes/wiki/drafts/.vault-policy
-Policy: overwrite=free, trash=.vault-trash in /home/me/notes/wiki, auto-purge after 30 d — own marker (/home/me/notes/wiki/drafts/.vault-policy)
+Policy: overwrite=free, trash=.vault-trash in /home/me/notes/wiki, auto-purge after 30 d - own marker (/home/me/notes/wiki/drafts/.vault-policy)
 ```
 
 For a trash of its own, name it: `everkeep policy set wiki/drafts --mode free --trash .drafts-trash`. Auto-purge belongs to the directory that owns the trash. `--no-trash` below a directory with a trash switches discarding off for the subdirectory.
@@ -135,7 +135,7 @@ So a read-only zone refuses an edit without looking at the file.
 
 ## If a marker breaks
 
-A `.vault-policy` that is not valid JSON, has an unknown field or a bad value, or is a directory or symlink instead of a file, **locks its zone**. No writes, no deletion; reading keeps working. The listing tools print `⚠ Policy: BROKEN MARKER — zone locked (read-only, no deletion).` followed by the file and the reason.
+A `.vault-policy` that is not valid JSON, has an unknown field or a bad value, or is a directory or symlink instead of a file, **locks its zone**. No writes, no deletion; reading keeps working. The listing tools print `⚠ Policy: BROKEN MARKER - zone locked (read-only, no deletion).` followed by the file and the reason.
 
 The lock covers the whole subtree, including directories with valid markers of their own, and a broken marker does not fall back on its parent's rule. A broken marker at the vault root therefore locks the entire vault, and the assistant cannot even write its own log. Fix the marker first: with `everkeep policy set` or `clear`, on the Vault policies page, or by fixing the file on disk.
 

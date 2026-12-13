@@ -96,7 +96,7 @@ It runs as one process, over HTTP for remote clients such as claude.ai and over 
 The assistant lists a directory. The first line says what is allowed there:
 
 ```text
-Policy: overwrite=rev, trash=.vault-trash, auto-purge after 30 d — own marker (/vault/wiki/.vault-policy)
+Policy: overwrite=rev, trash=.vault-trash, auto-purge after 30 d - own marker (/vault/wiki/.vault-policy)
 
 [FILE] .vault-policy
 [DIR] .vault-trash

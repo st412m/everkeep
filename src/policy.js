@@ -73,7 +73,7 @@ function failClosed(error) {
 function parseMarker(text) {
   let obj;
   try { obj = JSON.parse(text); }
-  catch (e) { throw new Error(`invalid JSON — ${e.message}`); }
+  catch (e) { throw new Error(`invalid JSON - ${e.message}`); }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('must be a JSON object');
 
   for (const k of Object.keys(obj)) {
@@ -110,7 +110,7 @@ function parseMarker(text) {
 // let a marker aim deletions at an arbitrary directory.
 function validTrashName(name) {
   if (typeof name !== 'string') throw new Error('"trash" must be a string (a single directory name) or null');
-  if (!name) throw new Error('"trash" must not be empty — use null to disable the trash');
+  if (!name) throw new Error('"trash" must not be empty - use null to disable the trash');
   if (name.includes('/') || name.includes('\\')) throw new Error('"trash" must be a single directory name, without path separators');
   if (name === '.' || name === '..') throw new Error('"trash" must not be "." or ".."');
   if (SP.sameName(name, POLICY_FILE)) throw new Error(`"trash" must not be "${POLICY_FILE}"`);
@@ -136,13 +136,13 @@ function applyMarker(parent, dir, memo) {
     if (memo) memo.set(file, text);
   }
   if (text === null) return parent;
-  if (text === NOT_A_FILE) return failClosed(`${file} exists but is not a regular file — a directory or a symlink named ${POLICY_FILE} makes the zone unreadable. Remove it on disk.`);
+  if (text === NOT_A_FILE) return failClosed(`${file} exists but is not a regular file - a directory or a symlink named ${POLICY_FILE} makes the zone unreadable. Remove it on disk.`);
   if (parent.error) return parent;   // already failed closed higher up
 
   let m;
   try { m = parseMarker(text); }
   catch (e) {
-    return failClosed(`${file}: ${e.message}. The zone is locked (read-only, no deletion) until the file is fixed — edit it with ${policyEditor()}, or fix the file on disk.`);
+    return failClosed(`${file}: ${e.message}. The zone is locked (read-only, no deletion) until the file is fixed - edit it with ${policyEditor()}, or fix the file on disk.`);
   }
 
   const next = Object.assign({}, parent);
@@ -262,8 +262,8 @@ function stampOf(name) {
 function describePolicy(policy, dir, real) {
   const at = real || dir;
   const via = at === dir ? '' : ` (via symlink: resolves to ${at})`;
-  if (policy.error) return `⚠ Policy: BROKEN MARKER — zone locked (read-only, no deletion). ${policy.error}${via}`;
-  if (!policy.source) return `Policy: none — unrestricted (no .vault-policy marker above this directory).${via}`;
+  if (policy.error) return `⚠ Policy: BROKEN MARKER - zone locked (read-only, no deletion). ${policy.error}${via}`;
+  if (!policy.source) return `Policy: none - unrestricted (no .vault-policy marker above this directory).${via}`;
 
   const bits = [];
   bits.push(policy.readonly ? 'read-only' : `overwrite=${policy.overwrite}`);
@@ -277,7 +277,7 @@ function describePolicy(policy, dir, real) {
   const origin = policy.source === at
     ? `own marker (${path.join(policy.source, POLICY_FILE)})`
     : `inherited from ${path.join(policy.source, POLICY_FILE)}`;
-  return `Policy: ${bits.join(', ')} — ${origin}${via}`;
+  return `Policy: ${bits.join(', ')} - ${origin}${via}`;
 }
 
 // ---------------------------------------------------------------------------

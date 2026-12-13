@@ -35,7 +35,7 @@ async function call(name, args) {
 
 test('read and write in a rev zone: create, refuse without rev, overwrite with rev', async () => {
   let r = await call('list_directory', { path: J('wiki') });
-  assert.ok(r.text.startsWith(`Policy: overwrite=rev, trash=.vault-trash — own marker (${J('wiki', '.vault-policy')})`), r.text);
+  assert.ok(r.text.startsWith(`Policy: overwrite=rev, trash=.vault-trash - own marker (${J('wiki', '.vault-policy')})`), r.text);
 
   r = await call('write_file', { path: J('wiki', 'new.md'), content: 'fresh\n' });
   assert.ok(!r.isError, r.text);

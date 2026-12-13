@@ -84,5 +84,5 @@ test('ordinary names keep their case: Page.md and page.md are two files', { skip
   assert.equal((await call('read_text_file', { path: J('wiki', 'Page.md') })).text, 'upper\n');
   assert.equal((await call('read_text_file', { path: J('wiki', 'page.md') })).text, 'lower\n');
   r = await call('list_directory', { path: J('wiki') });
-  assert.equal(r.text.split('\n')[0], `Policy: overwrite=rev, trash=.vault-trash — own marker (${J('wiki', '.vault-policy')})`);
+  assert.equal(r.text.split('\n')[0], `Policy: overwrite=rev, trash=.vault-trash - own marker (${J('wiki', '.vault-policy')})`);
 });

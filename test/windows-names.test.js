@@ -51,11 +51,11 @@ test('a resolver in Windows mode refuses those names in any segment, and the two
   const R = SP.createResolver(V, { windows: true });
   for (const [name, why] of REFUSED) {
     for (const p of [path.join(V, name), path.join(V, name, 'x.md'), path.join(V, 'sub', name)]) {
-      assert.throws(() => R.resolveSafe(p), e => e.message === `PATH_WINDOWS_NAME: ${p} — "${name}": ${why}`, p);
+      assert.throws(() => R.resolveSafe(p), e => e.message === `PATH_WINDOWS_NAME: ${p} - "${name}": ${why}`, p);
     }
   }
   for (const p of ['\\\\?\\C:\\vault\\a.md', '\\\\.\\COM1', '//?/C:/vault/a.md', '//./PhysicalDrive0']) {
-    assert.throws(() => R.resolveSafe(p), e => e.message === `PATH_WINDOWS_NAME: ${p} — the \\\\?\\ and \\\\.\\ prefixes are not accepted`, p);
+    assert.throws(() => R.resolveSafe(p), e => e.message === `PATH_WINDOWS_NAME: ${p} - the \\\\?\\ and \\\\.\\ prefixes are not accepted`, p);
   }
   for (const name of ALLOWED) assert.equal(R.resolveSafe(path.join(V, name)).path, path.join(V, name));
   // An existing name of 8.3 shape that is its own long name is not an alias.

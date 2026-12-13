@@ -48,7 +48,7 @@ test('set: writes the marker, prints where and the policy now in force', () => {
   const r = run(['set', 'raw', '--mode', 'readonly'], s.env);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stderr, '');
-  assert.equal(r.stdout, `Saved: ${s.J('raw', '.vault-policy')}\nPolicy: read-only, no trash (deletion not available) — own marker (${s.J('raw', '.vault-policy')})\n`);
+  assert.equal(r.stdout, `Saved: ${s.J('raw', '.vault-policy')}\nPolicy: read-only, no trash (deletion not available) - own marker (${s.J('raw', '.vault-policy')})\n`);
   assert.equal(fs.readFileSync(s.J('raw', '.vault-policy'), 'utf8'),
     marker(TOKEN, { readonly: true, overwrite: 'never' }));
   if (POSIX_MODES) assert.equal((fs.statSync(s.J('raw', '.vault-policy')).mode & 0o777) & 0o022, 0, 'not group/other-writable');
@@ -57,7 +57,7 @@ test('set: writes the marker, prints where and the policy now in force', () => {
   assert.equal(r2.code, 0, r2.stderr);
   assert.equal(fs.readFileSync(s.J('wiki', 'sub', '.vault-policy'), 'utf8'),
     marker(TOKEN, { readonly: false, overwrite: 'never', trash: '.bin', retention_enabled: true, retention_days: 7 }));
-  assert.equal(r2.stdout.split('\n')[1], `Policy: overwrite=never, trash=.bin, auto-purge after 7 d — own marker (${s.J('wiki', 'sub', '.vault-policy')})`);
+  assert.equal(r2.stdout.split('\n')[1], `Policy: overwrite=never, trash=.bin, auto-purge after 7 d - own marker (${s.J('wiki', 'sub', '.vault-policy')})`);
   assert.deepEqual(fs.readdirSync(s.J('wiki', 'sub')).sort(), ['.vault-policy'], 'no temp file left');
 });
 
@@ -136,18 +136,18 @@ test('show: the policy at DIR and every marker below it, the text of the listing
   let r = run(['show'], s.env);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stdout, [
-    'Policy: none — unrestricted (no .vault-policy marker above this directory).',
+    'Policy: none - unrestricted (no .vault-policy marker above this directory).',
     '',
     `Markers at and below ${s.V}:`,
-    `Policy: overwrite=rev, trash=.vault-trash — own marker (${s.J('wiki', '.vault-policy')})`,
-    `Policy: overwrite=never, trash=.vault-trash in ${s.J('wiki')} — own marker (${s.J('wiki', 'sub', '.vault-policy')})`,
+    `Policy: overwrite=rev, trash=.vault-trash - own marker (${s.J('wiki', '.vault-policy')})`,
+    `Policy: overwrite=never, trash=.vault-trash in ${s.J('wiki')} - own marker (${s.J('wiki', 'sub', '.vault-policy')})`,
     '',
   ].join('\n'));
   r = run(['show', 'wiki/sub'], s.env);
-  assert.equal(r.stdout.split('\n')[0], `Policy: overwrite=never, trash=.vault-trash in ${s.J('wiki')} — own marker (${s.J('wiki', 'sub', '.vault-policy')})`);
+  assert.equal(r.stdout.split('\n')[0], `Policy: overwrite=never, trash=.vault-trash in ${s.J('wiki')} - own marker (${s.J('wiki', 'sub', '.vault-policy')})`);
   assert.equal(fs.readFileSync(s.J('wiki', 'sub', '.vault-policy'), 'utf8'), marker(TOKEN, { readonly: false, overwrite: 'never' }));
   r = run(['show', 'raw'], s.env);
-  assert.equal(r.stdout, `Policy: none — unrestricted (no .vault-policy marker above this directory).\n\nNo markers at or below ${s.J('raw')}.\n`);
+  assert.equal(r.stdout, `Policy: none - unrestricted (no .vault-policy marker above this directory).\n\nNo markers at or below ${s.J('raw')}.\n`);
 });
 
 test('clear: removes a regular marker only; a missing one is not an error', () => {
@@ -155,7 +155,7 @@ test('clear: removes a regular marker only; a missing one is not an error', () =
   run(['set', 'wiki/sub', '--mode', 'never'], s.env);
   let r = run(['clear', 'wiki/sub'], s.env);
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.stdout, `Marker removed: ${s.J('wiki', 'sub', '.vault-policy')} - this directory now follows the rule above it.\nPolicy: overwrite=rev, trash=.vault-trash in ${s.J('wiki')} — inherited from ${s.J('wiki', '.vault-policy')}\n`);
+  assert.equal(r.stdout, `Marker removed: ${s.J('wiki', 'sub', '.vault-policy')} - this directory now follows the rule above it.\nPolicy: overwrite=rev, trash=.vault-trash in ${s.J('wiki')} - inherited from ${s.J('wiki', '.vault-policy')}\n`);
   assert.equal(fs.existsSync(s.J('wiki', 'sub', '.vault-policy')), false);
 
   r = run(['clear', 'wiki/sub'], s.env);

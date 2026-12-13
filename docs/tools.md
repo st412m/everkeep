@@ -141,7 +141,7 @@ The reply carries the new `rev`. The semantics of line edits are in [search-and-
 `list_directory`, `list_directory_with_sizes` and `directory_tree` start their output with the policy in force for that directory and where it comes from, for example:
 
 ```text
-Policy: none — unrestricted (no .vault-policy marker above this directory).
+Policy: none - unrestricted (no .vault-policy marker above this directory).
 ```
 
 ### `list_directory`

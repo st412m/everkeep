@@ -93,7 +93,7 @@ module.exports = function unicodeCases(base, skip) {
 
   // The root in another spelling is refused everywhere; where it is the same
   // folder, the message names the spelling to use.
-  const HINT = ` (the vault is ${V} — spell the path with that prefix)`;
+  const HINT = ` (the vault is ${V} - spell the path with that prefix)`;
 
   test('the vault root in NFD: refused; the hint where it is the same folder', { skip }, async t => {
     const p = path.join(B, NFD(ROOT), 'note.md');

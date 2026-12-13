@@ -69,7 +69,7 @@ test('without symlinks nothing changes', { skip }, () => {
   assert.equal(r.real.path, dir.path);
   assert.equal(r.policy.source, J('arch'));
   assert.equal(P.describePolicy(r.policy, dir.path, r.real.path),
-    `Policy: overwrite=free, trash=.vault-trash — own marker (${J('arch/.vault-policy')})`);
+    `Policy: overwrite=free, trash=.vault-trash - own marker (${J('arch/.vault-policy')})`);
   assert.equal(P.describePolicy(r.policy, dir.path), P.describePolicy(r.policy, dir.path, r.real.path));
 });
 
@@ -93,12 +93,12 @@ test('listing through a symlink prints the real policy and where it resolves', {
   let r = await call('list_directory', { path: J('tmp/r-link') });
   assert.ok(!r.isError);
   assert.equal(r.text.split('\n')[0],
-    `Policy: read-only, no trash (deletion not available) — inherited from ${J('raw/.vault-policy')} (via symlink: resolves to ${J('raw/ha')})`);
+    `Policy: read-only, no trash (deletion not available) - inherited from ${J('raw/.vault-policy')} (via symlink: resolves to ${J('raw/ha')})`);
 
   r = await call('list_directory', { path: J('tmp/a-link') });
   assert.ok(!r.isError);
   assert.equal(r.text.split('\n')[0],
-    `Policy: overwrite=free, trash=.vault-trash — own marker (${J('arch/.vault-policy')}) (via symlink: resolves to ${J('arch')})`);
+    `Policy: overwrite=free, trash=.vault-trash - own marker (${J('arch/.vault-policy')}) (via symlink: resolves to ${J('arch')})`);
   assert.ok(!r.text.includes('looks like a trash directory'), r.text);
 });
 
