@@ -189,7 +189,7 @@ function cacheSeconds(cacheControl) {
   return maxAge === null ? CIMD_DEFAULT_TTL_S : Math.min(maxAge, CIMD_MAX_TTL_S);
 }
 
-function createClients({ store, now = Date.now, fetchOptions = {} }) {
+function createClients({ store, now = Date.now, fetchOptions = {}, cimd = true }) {
   // client_id -> { client, description, until }; client null for a refusal.
   const cache = new Map();
   const pending = new Map();
@@ -236,9 +236,13 @@ function createClients({ store, now = Date.now, fetchOptions = {} }) {
   // { ok: true, client } or { ok: false, error, description }.
   async function resolveClient(clientId) {
     if (typeof clientId !== 'string' || clientId === '') return refuse('invalid_request', 'client_id is required');
-    if (/^https:/i.test(clientId)) return resolveMetadataClient(clientId);
+    if (/^https:/i.test(clientId)) {
+      if (!cimd) return refuse('invalid_client', 'this server does not accept client metadata documents (oauth.cimd is false); the client must register');
+      return resolveMetadataClient(clientId);
+    }
     const c = store.getClient(clientId);
-    if (!c) return refuse('invalid_client', 'unknown client');
+    if (!c || !Array.isArray(c.redirect_uris) || !c.redirect_uris.every(u => typeof u === 'string'))
+      return refuse('invalid_client', 'unknown client');
     return { ok: true, client: { client_id: c.client_id, client_name: c.client_name, redirect_uris: c.redirect_uris, kind: 'dcr', host: null } };
   }
 

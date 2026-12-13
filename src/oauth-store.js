@@ -2,7 +2,8 @@
 // OAuth grants, registered clients, authorization codes and access tokens.
 // Codes and access tokens live in memory only; grants (with their refresh
 // tokens) and registered clients are kept in <state_dir>/oauth-grants.json,
-// readable by this user only. Every secret is kept as its SHA-256 hash.
+// readable by this user only. Every secret is kept as its SHA-256 hash. A
+// file changed on disk (everkeep oauth revoke) is read again on the next call.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -37,48 +38,104 @@ function fail(error, description) {
   return { ok: false, error, description };
 }
 
+function fingerprintOf(token) {
+  return sha256('everkeep oauth grants\n' + token);
+}
+
+// Reads and checks a store file: { exists, ok, reason, tokenChanged, grants, clients, dropped }.
+// Expired grants are left out (dropped is true then). With tokenChanged the
+// file's grants and clients are returned as well.
+function parseStoreFile(file, fingerprint, t) {
+  const out = { exists: true, ok: false, reason: null, tokenChanged: false, grants: Object.create(null), clients: Object.create(null), dropped: false };
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return { ...out, exists: false, ok: true };
+    return { ...out, reason: e.code || e.message };
+  }
+  let j;
+  try { j = JSON.parse(text); } catch { return { ...out, reason: 'not JSON' }; }
+  const v = j && typeof j === 'object' && !Array.isArray(j) ? j.version : undefined;
+  if (v !== 1) return { ...out, reason: `version ${v}` };
+  if (!j.grants || typeof j.grants !== 'object' || Array.isArray(j.grants)) return { ...out, reason: 'no grants object' };
+  if (j.clients !== undefined && (!j.clients || typeof j.clients !== 'object' || Array.isArray(j.clients))) return { ...out, reason: 'no clients object' };
+  if (j.clients !== undefined) Object.assign(out.clients, j.clients);
+  for (const [id, g] of Object.entries(j.grants)) {
+    if (g && g.refresh_expires > t) out.grants[id] = g;
+    else out.dropped = true;
+  }
+  out.ok = true;
+  if (j.token !== fingerprint) {
+    out.ok = false;
+    out.tokenChanged = true;
+    out.reason = 'the token changed';
+  }
+  return out;
+}
+
+// The store file as the CLI sees it; no writes, no logs.
+function readStoreFile(stateDir, token) {
+  const r = parseStoreFile(path.join(stateDir, STORE_FILE), fingerprintOf(token), Date.now());
+  return { exists: r.exists, ok: r.ok, reason: r.reason, tokenChanged: r.tokenChanged, grants: r.grants, clients: r.clients };
+}
+
 function createStore({ stateDir, token, now = Date.now, log = line => process.stderr.write(line + '\n') }) {
   const file = path.join(stateDir, STORE_FILE);
-  const fingerprint = sha256('everkeep oauth grants\n' + token);
+  const fingerprint = fingerprintOf(token);
   const codes = new Map();
   const access = new Map();
   const grants = Object.create(null);
   const clients = Object.create(null);
   const registrations = [];
+  // mtimeMs and size of the file after the last own write or load; null for no file.
+  let known = null;
+
+  function fileStamp() {
+    try {
+      const st = fs.statSync(file);
+      return { mtimeMs: st.mtimeMs, size: st.size };
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    }
+  }
+
+  function sameStamp(a, b) {
+    return a === null || b === null ? a === b : a.mtimeMs === b.mtimeMs && a.size === b.size;
+  }
 
   function persist() {
     const { access: a } = FA.writeSecretFile(file, JSON.stringify({ version: 1, token: fingerprint, clients, grants }, null, 1) + '\n');
+    known = fileStamp();
     if (!a.ok) log(`everkeep: ${file} is stored, but its access could not be limited to this user: ${a.error} (see everkeep check-config)`);
   }
 
   function load() {
-    let text;
-    try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
-      if (e.code === 'ENOENT') return;
-      return warn(e.code || e.message);
-    }
-    let j;
-    try { j = JSON.parse(text); } catch { return warn('not JSON'); }
-    const v = j && typeof j === 'object' && !Array.isArray(j) ? j.version : undefined;
-    if (v !== 1) return warn(`version ${v}`);
-    if (!j.grants || typeof j.grants !== 'object' || Array.isArray(j.grants)) return warn('no grants object');
-    if (j.clients !== undefined && (!j.clients || typeof j.clients !== 'object' || Array.isArray(j.clients))) return warn('no clients object');
-    if (j.token !== fingerprint) {
+    for (const id of Object.keys(grants)) delete grants[id];
+    for (const id of Object.keys(clients)) delete clients[id];
+    const r = parseStoreFile(file, fingerprint, now());
+    if (r.tokenChanged) {
       log('everkeep: the token changed: every OAuth sign-in is revoked');
       persist();
-      return;
+    } else if (!r.ok) {
+      warn(r.reason);
+    } else if (r.exists) {
+      Object.assign(clients, r.clients);
+      Object.assign(grants, r.grants);
+      if (r.dropped) persist();
     }
-    if (j.clients !== undefined) Object.assign(clients, j.clients);
-    let dropped = false;
-    for (const [id, g] of Object.entries(j.grants)) {
-      if (g && g.refresh_expires > now()) grants[id] = g;
-      else dropped = true;
-    }
-    if (dropped) persist();
+    known = fileStamp();
   }
 
   function warn(reason) {
     log(`everkeep: warning: ${file} is not a valid OAuth grant store (${reason}); starting with no OAuth sign-ins`);
+  }
+
+  // Reloads the file when it changed on disk since the last own write or load.
+  function sync() {
+    if (sameStamp(fileStamp(), known)) return;
+    load();
+    for (const [h, a] of access) if (!Object.hasOwn(grants, a.grantId)) access.delete(h);
+    for (const [h, c] of codes) if (c.used && c.grantId !== null && !Object.hasOwn(grants, c.grantId)) codes.delete(h);
   }
 
   function dropExpiredCodes() {
@@ -118,6 +175,7 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
   }
 
   function redeemCode({ code, clientId, redirectUri, codeVerifier, resource }) {
+    sync();
     dropExpiredCodes();
     const c = codes.get(sha256(code));
     if (!c) return fail('invalid_grant', 'the code is invalid or expired');
@@ -154,6 +212,7 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
   }
 
   function refresh({ refreshToken, clientId, resource }) {
+    sync();
     const h = sha256(refreshToken);
     for (const [id, g] of Object.entries(grants)) {
       if (g.refresh_hash !== h) continue;
@@ -187,6 +246,7 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
   }
 
   function checkAccess(accessToken, resource) {
+    sync();
     if (typeof accessToken !== 'string') return false;
     const h = sha256(accessToken);
     const a = access.get(h);
@@ -200,6 +260,7 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
 
   // Dynamic client registration: { ok: true, client_id, created } or { ok: false, status, error, description }.
   function registerClient({ clientName, redirectUris }) {
+    sync();
     const t = now();
     while (registrations.length > 0 && registrations[0] <= t - 60_000) registrations.shift();
     if (registrations.length >= REGISTRATIONS_PER_MIN)
@@ -220,9 +281,35 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
   }
 
   function getClient(id) {
+    sync();
     const c = typeof id === 'string' && Object.hasOwn(clients, id) ? clients[id] : null;
-    if (!c) return null;
-    return { client_id: id, client_name: c.client_name, redirect_uris: [...c.redirect_uris] };
+    if (!c || typeof c !== 'object') return null;
+    return { client_id: id, client_name: c.client_name, redirect_uris: Array.isArray(c.redirect_uris) ? [...c.redirect_uris] : c.redirect_uris };
+  }
+
+  // The grants, oldest first, without their hashes.
+  function listGrants() {
+    sync();
+    return Object.entries(grants)
+      .map(([id, g]) => ({ id, client_id: g.client_id, client_name: g.client_name, redirect_uri: g.redirect_uri, created: g.created, refreshed: g.refreshed, refresh_expires: g.refresh_expires }))
+      .sort((a, b) => a.created - b.created);
+  }
+
+  // Ends one grant by its id or an id prefix of at least 6 characters, or every grant with --all.
+  function revoke(idOrPrefix) {
+    sync();
+    let ids;
+    if (idOrPrefix === '--all') {
+      ids = Object.keys(grants);
+    } else {
+      if (typeof idOrPrefix !== 'string' || idOrPrefix.length < 6) return { ok: false, reason: 'give at least 6 characters of a sign-in id' };
+      ids = /^[0-9a-f]+$/.test(idOrPrefix) ? Object.keys(grants).filter(id => id.startsWith(idOrPrefix)) : [];
+      if (ids.length === 0) return { ok: false, reason: 'not found' };
+      if (ids.length > 1) return { ok: false, reason: `ambiguous: matches ${ids.length} sign-ins` };
+    }
+    for (const id of ids) removeGrant(id);
+    if (ids.length > 0) persist();
+    return { ok: true, revoked: ids };
   }
 
   load();
@@ -235,13 +322,15 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
     checkAccess,
     registerClient,
     getClient,
-    grantCount: () => Object.keys(grants).length,
-    clientCount: () => Object.keys(clients).length,
+    listGrants,
+    revoke,
+    grantCount: () => { sync(); return Object.keys(grants).length; },
+    clientCount: () => { sync(); return Object.keys(clients).length; },
     accessCount: () => access.size,
   };
 }
 
 module.exports = {
   STORE_FILE, CODE_TTL_MS, ACCESS_TTL_S, REFRESH_TTL_MS, REFRESH_GRACE_MS, MAX_GRANTS, MAX_CLIENTS, REGISTRATIONS_PER_MIN,
-  pkceChallenge, createStore,
+  pkceChallenge, createStore, readStoreFile,
 };

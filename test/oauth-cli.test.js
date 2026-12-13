@@ -119,3 +119,19 @@ test('check-config prints the oauth store line once the store exists', () => {
     : /^oauth store: this user only \(mode 600\)$/m;
   assert.match(r.stdout, want, r.stdout);
 });
+
+test('cimd off shows in the start line and in check-config', async () => {
+  const s = setup();
+  const env = isolatedEnv(s.home, { EVERKEEP_OAUTH_PUBLIC_URL: 'http://localhost:3100/mcp', EVERKEEP_OAUTH_CIMD: 'false' });
+  const st = await serve(['--port', '0', '--vault', s.vault], env);
+  try {
+    assert.equal(st.stderr.split('\n')[1], 'everkeep: oauth: on, resource http://localhost:3100/mcp, issuer http://localhost:3100, sign-ins 0, cimd off');
+    const d = await request(st.port, 'GET', '/.well-known/oauth-authorization-server');
+    assert.equal(d.status, 200, d.text);
+    assert.equal('client_id_metadata_document_supported' in JSON.parse(d.text), false);
+  } finally {
+    await stop(st);
+  }
+  const r = run(['check-config'], { ...env, EVERKEEP_VAULT: s.vault });
+  assert.ok(r.stdout.split('\n').includes('oauth: on (env EVERKEEP_OAUTH_PUBLIC_URL), resource http://localhost:3100/mcp, issuer http://localhost:3100, private path on, cimd off'), r.stdout);
+});

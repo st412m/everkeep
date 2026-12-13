@@ -137,13 +137,14 @@ function parseConfig(raw, file) {
     if (!o || typeof o !== 'object' || Array.isArray(o)) {
       problems.push('"oauth" must be an object');
     } else {
-      for (const k of Object.keys(o)) if (!['public_url', 'private_path'].includes(k)) problems.push(`unknown key "oauth.${k}"`);
+      for (const k of Object.keys(o)) if (!['public_url', 'private_path', 'cimd'].includes(k)) problems.push(`unknown key "oauth.${k}"`);
       if (o.public_url === undefined) problems.push('"oauth.public_url" is required');
       else {
         const why = oauthUrlProblem(o.public_url);
         if (why) problems.push(`"oauth.public_url" ${why}`);
       }
       if (o.private_path !== undefined && typeof o.private_path !== 'boolean') problems.push('"oauth.private_path" must be true or false');
+      if (o.cimd !== undefined && typeof o.cimd !== 'boolean') problems.push('"oauth.cimd" must be true or false');
     }
   }
   if (problems.length) throw new ConfigError(`${file}: invalid config\n  ${problems.join('\n  ')}`);
@@ -227,6 +228,12 @@ function loadConfig({ env = process.env, cwd = process.cwd(), homedir = os.homed
   if (publicUrl !== undefined) {
     settings.oauth = { public_url: publicUrl, private_path: fileOAuth.private_path !== undefined ? fileOAuth.private_path : true };
     sources.oauth = envOAuth !== undefined ? 'env EVERKEEP_OAUTH_PUBLIC_URL' : fileSrc;
+    // cimd is kept only when false; absent means true.
+    const envCimd = envValue(env, 'EVERKEEP_OAUTH_CIMD');
+    if (envCimd !== undefined && envCimd !== 'true' && envCimd !== 'false')
+      throw new ConfigError('env EVERKEEP_OAUTH_CIMD must be true or false');
+    const cimd = envCimd !== undefined ? envCimd === 'true' : fileOAuth.cimd !== undefined ? fileOAuth.cimd : true;
+    if (!cimd) settings.oauth.cimd = false;
   }
   if (settings.policy_page.mode === 'ha-ingress')
     settings.policy_page = Object.assign({}, PAGE_DEFAULTS, settings.policy_page);

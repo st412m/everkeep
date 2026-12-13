@@ -98,3 +98,33 @@ test('env EVERKEEP_OAUTH_PUBLIC_URL wins over the file, keeps the file\'s privat
   assert.equal(e.name, 'ConfigError');
   assert.equal(e.message, 'env EVERKEEP_OAUTH_PUBLIC_URL: "oauth.public_url" must start with https:// (http:// only for localhost)');
 });
+
+test('oauth.cimd: no key by default or when true, false from the file, env wins, invalid values refused', () => {
+  const s = setup();
+  const load = (oauth, env = {}) => {
+    const cfg = writeJson(path.join(s.base, 'cimd.json'), { oauth });
+    return C.loadConfig({ env: { EVERKEEP_CONFIG: cfg, ...env }, cwd: s.cwd, homedir: s.home }).settings.oauth;
+  };
+  assert.deepEqual(load({ public_url: OK }), { public_url: OK, private_path: true });
+  assert.deepEqual(load({ public_url: OK, cimd: true }), { public_url: OK, private_path: true });
+  assert.deepEqual(load({ public_url: OK, cimd: false }), { public_url: OK, private_path: true, cimd: false });
+  assert.deepEqual(load({ public_url: OK, cimd: false }, { EVERKEEP_OAUTH_CIMD: 'true' }), { public_url: OK, private_path: true });
+  assert.deepEqual(load({ public_url: OK, cimd: true }, { EVERKEEP_OAUTH_CIMD: 'false' }), { public_url: OK, private_path: true, cimd: false });
+  assert.deepEqual(load({ public_url: OK, cimd: false }, { EVERKEEP_OAUTH_CIMD: '' }), { public_url: OK, private_path: true, cimd: false }, 'an empty env variable counts as unset');
+
+  const r = C.loadConfig({ env: { EVERKEEP_OAUTH_PUBLIC_URL: OK, EVERKEEP_OAUTH_CIMD: 'false' }, cwd: s.cwd, homedir: s.home });
+  assert.deepEqual(r.settings.oauth, { public_url: OK, private_path: true, cimd: false });
+  const off = C.loadConfig({ env: { EVERKEEP_OAUTH_CIMD: 'nope' }, cwd: s.cwd, homedir: s.home });
+  assert.equal('oauth' in off.settings, false, 'ignored without a public URL');
+
+  for (const cimd of ['no', 0, null]) {
+    const e = errorOf(() => C.parseConfig({ oauth: { public_url: OK, cimd } }, 'f.json'));
+    assert.equal(e.name, 'ConfigError');
+    assert.equal(e.message, 'f.json: invalid config\n  "oauth.cimd" must be true or false', JSON.stringify(cimd));
+  }
+  for (const value of ['yes', 'False', '0']) {
+    const e = errorOf(() => C.loadConfig({ env: { EVERKEEP_OAUTH_PUBLIC_URL: OK, EVERKEEP_OAUTH_CIMD: value }, cwd: s.cwd, homedir: s.home }));
+    assert.equal(e.name, 'ConfigError');
+    assert.equal(e.message, 'env EVERKEEP_OAUTH_CIMD must be true or false', value);
+  }
+});

@@ -22,6 +22,10 @@ Usage:
                                --new replaces the token
   everkeep check-config [--vault DIR]
                                validate the settings and the toolchain
+  everkeep oauth list          the OAuth sign-ins and registered apps
+  everkeep oauth revoke ID|--all
+                               end a sign-in (or all); a running server
+                               notices at once
   everkeep init [DIR] [--agent claude|other]
                                create a vault (default ~/everkeep) with an
                                instruction file and a starter policy, and
@@ -120,7 +124,7 @@ async function serveCommand(rest) {
   if (s.oauth) {
     oauth = require('./oauth').createOAuth({
       publicUrl: s.oauth.public_url, privatePath: s.oauth.private_path, stateDir: s.state_dir, token: tok.token,
-      log: line => process.stderr.write(line + '\n'),
+      cimd: s.oauth.cimd !== false, log: line => process.stderr.write(line + '\n'),
     });
   }
 
@@ -162,7 +166,7 @@ async function serveCommand(rest) {
   const hostsSuffix = localGuards && hosts.length ? `, allowed hosts ${hosts.join(', ')}` : '';
   const lines = [`everkeep ${VERSION} on ${s.host}:${port}, vault ${vault}${caseSuffix(vault)}, policies ${s.policy_page.mode}, doclines ${DOCLINES_VERSION}${hostsSuffix}${H.bindNote(localGuards)}`];
   if (oauth)
-    lines.push(`everkeep: oauth: on, resource ${oauth.info.resource}, issuer ${oauth.info.issuer}, sign-ins ${oauth.store.grantCount()}${s.oauth.private_path ? '' : ', private path off'}`);
+    lines.push(`everkeep: oauth: on, resource ${oauth.info.resource}, issuer ${oauth.info.issuer}, sign-ins ${oauth.store.grantCount()}${s.oauth.private_path ? '' : ', private path off'}${s.oauth.cimd !== false ? '' : ', cimd off'}`);
   if (tokenPage) lines.push(`everkeep: policy page: ${PAGE_PATH_NOTE}`);
   if (!localGuards && hosts.length)
     lines.push('everkeep: note: allowed_hosts is not used on a non-local bind (there are no Host/Origin checks to relax)');
@@ -357,7 +361,7 @@ async function checkConfigCommand(rest) {
   out.push(`text_charset_fallback: ${s.text_charset_fallback}`);
   out.push(`max_scan_bytes: ${s.max_scan_bytes}`);
   if (!s.oauth) out.push('oauth: off');
-  else out.push(`oauth: on (${src.oauth}), resource ${s.oauth.public_url}, issuer ${require('./oauth').describe(s.oauth.public_url).issuer}, private path ${s.oauth.private_path ? 'on' : 'off'}`);
+  else out.push(`oauth: on (${src.oauth}), resource ${s.oauth.public_url}, issuer ${require('./oauth').describe(s.oauth.public_url).issuer}, private path ${s.oauth.private_path ? 'on' : 'off'}${s.oauth.cimd !== false ? '' : ', cimd off'}`);
 
   const T = require('./token');
   try {
@@ -385,6 +389,85 @@ async function checkConfigCommand(rest) {
   out.push(problems.length ? `\nproblems:\n  ${problems.join('\n  ')}` : '\nok');
   process.stdout.write(out.join('\n') + '\n');
   return problems.length ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// oauth
+// ---------------------------------------------------------------------------
+
+// Printable ASCII only: anything else becomes "?".
+function ascii(s) {
+  return String(s).replace(/[^\x20-\x7e]/gu, '?');
+}
+
+// An epoch-ms time as ISO without milliseconds.
+function isoSeconds(t) {
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? '-' : d.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function grantLine(g) {
+  let host = '-';
+  try { host = new URL(g.redirect_uri).host; } catch {}
+  const name = require('./oauth-clients').cleanName(g.client_name);
+  return `${ascii(g.id.slice(0, 12))}  ${ascii(g.client_id)}  ${name === null ? '-' : ascii(name)}  redirect ${ascii(host)}  ` +
+    `since ${isoSeconds(g.created)}  last refresh ${isoSeconds(g.refreshed)}  until ${isoSeconds(g.refresh_expires)}`;
+}
+
+function oauthCommand(rest) {
+  const [sub, ...args] = rest;
+  if (sub === 'list') {
+    if (args.length) return usageError('oauth list takes no arguments');
+  } else if (sub === 'revoke') {
+    if (args.length !== 1) return usageError('oauth revoke takes one sign-in id or --all');
+  } else {
+    return usageError('oauth needs list or revoke');
+  }
+
+  const T = require('./token');
+  const O = require('./oauth-store');
+  const s = load({}).settings;
+  let tok;
+  try {
+    tok = T.resolveToken({ env: process.env, stateDir: s.state_dir, generate: false });
+  } catch (e) {
+    if (e.name !== 'TokenError') throw e;
+    if (/^no token yet/.test(e.message)) {
+      process.stdout.write('no token yet, so no OAuth sign-ins\n');
+      return 0;
+    }
+    say(e.message);
+    return 1;
+  }
+
+  if (sub === 'revoke') {
+    const r = O.createStore({ stateDir: s.state_dir, token: tok.token }).revoke(args[0]);
+    if (!r.ok) {
+      say(r.reason);
+      return 1;
+    }
+    process.stdout.write(`revoked ${r.revoked.length} sign-in(s): ${r.revoked.map(id => id.slice(0, 12)).join(', ')}\n`);
+    return 0;
+  }
+
+  const r = O.readStoreFile(s.state_dir, tok.token);
+  if (!r.exists) {
+    process.stdout.write('no OAuth sign-ins\n');
+    return 0;
+  }
+  if (!r.ok && !r.tokenChanged) {
+    say(`${path.join(s.state_dir, O.STORE_FILE)} is not a valid OAuth grant store (${r.reason})`);
+    return 1;
+  }
+  const out = [];
+  if (r.tokenChanged) out.push('the token changed since these sign-ins: they end when the server restarts');
+  const grants = Object.entries(r.grants)
+    .map(([id, g]) => ({ ...g, id }))
+    .sort((a, b) => a.created - b.created);
+  for (const g of grants) out.push(grantLine(g));
+  out.push(`registered apps: ${Object.keys(r.clients).length}`);
+  process.stdout.write(out.join('\n') + '\n');
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -897,6 +980,7 @@ async function main(argv) {
     if (cmd === 'check-config') return await checkConfigCommand(rest);
     if (cmd === 'init') return await initCommand(rest);
     if (cmd === 'policy') return policyCommand(rest);
+    if (cmd === 'oauth') return oauthCommand(rest);
   } catch (e) {
     if (e.name !== 'ConfigError') throw e;
     say(e.message);
