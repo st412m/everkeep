@@ -4,8 +4,9 @@
  *
  * Order: --token-file, env EVERKEEP_TOKEN, <state_dir>/token, else a new one is
  * generated and saved there. Never from the config file or the command line.
- * A generated token is 32 random bytes as 64 hex characters, saved with mode
- * 0600 through a temporary file and a rename.
+ * A generated token is 32 random bytes as 64 hex characters, saved readable by
+ * this user only (src/file-access.js: mode 0600 on POSIX, the user and SYSTEM on
+ * Windows) through a temporary file and a rename.
  *
  * The token itself is printed only by `everkeep token` and once at generation
  * (cli.js); no message of this module carries it.
@@ -15,6 +16,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { validateToken, TokenError } = require('./http');
+const FA = require('./file-access');
 
 const TOKEN_FILE = 'token';
 const HINT = 'run `everkeep token --new` for a generated one';
@@ -34,11 +36,9 @@ function readStored(stateDir) {
 }
 
 function writeStored(stateDir, token) {
-  const file = tokenPath(stateDir);
-  const tmp = path.join(stateDir, `.token.tmp-${process.pid}-${Date.now()}`);
-  fs.writeFileSync(tmp, token + '\n', { mode: 0o600, flag: 'wx' });
-  try { fs.renameSync(tmp, file); }
-  catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
+  const { file, access } = FA.writeSecretFile(tokenPath(stateDir), token + '\n');
+  if (!access.ok)
+    process.stderr.write(`everkeep: ${file} is stored, but its access could not be limited to this user: ${access.error} (see everkeep check-config)\n`);
   return file;
 }
 

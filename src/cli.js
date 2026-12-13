@@ -9,6 +9,7 @@ const os = require('os');
 const path = require('path');
 const { parseArgs } = require('util');
 const C = require('./config');
+const FA = require('./file-access');
 const { VERSION, DOCLINES_VERSION } = require('./version');
 
 const USAGE = `everkeep ${VERSION}
@@ -39,6 +40,17 @@ Usage:
 
 function say(msg) {
   process.stderr.write(`everkeep: ${msg}\n`);
+}
+
+// The default state_dir and the stored token readable by this user only (Windows).
+function protectState(loaded) {
+  const s = loaded.settings;
+  const warnings = FA.protectStateDir({
+    dir: s.state_dir,
+    isDefault: loaded.sources.state_dir === 'default',
+    tokenFile: require('./token').tokenPath(s.state_dir),
+  });
+  for (const w of warnings) say(`warning: ${w}`);
 }
 
 function usageError(msg) {
@@ -81,6 +93,7 @@ async function serveCommand(rest) {
   const s = loaded.settings;
   C.assertStateOutsideVault(s.state_dir, vault);
   C.ensureStateDir(s.state_dir);
+  protectState(loaded);
 
   let tok;
   try {
@@ -220,6 +233,7 @@ async function stdioCommand(args) {
   const vault = C.requireVault(loaded);
   C.assertStateOutsideVault(loaded.settings.state_dir, vault);
   C.ensureStateDir(loaded.settings.state_dir);
+  protectState(loaded);
   if (extension) {
     firstRun(vault, { stateDir: loaded.settings.state_dir, homedir: os.homedir() });
     applyReadonlyFolders(vault, readonlyFolders, { stateDir: loaded.settings.state_dir });
@@ -250,9 +264,11 @@ function tokenCommand(rest) {
     return usageError(e.message);
   }
   const T = require('./token');
-  const s = load({}).settings;
+  const loaded = load({});
+  const s = loaded.settings;
   if (opts.new) {
     C.ensureStateDir(s.state_dir);
+    protectState(loaded);
     const { token, file } = T.replaceToken(s.state_dir);
     process.stdout.write(T.connectionLines(token).join('\n') + '\n');
     say(`new token saved to ${file}; a running server accepts the old token until it is restarted; every connected client must be updated (connector URL or Bearer header)`);
@@ -340,6 +356,9 @@ async function checkConfigCommand(rest) {
     if (/^no token yet/.test(e.message)) out.push(`token: none yet (generated on the first \`everkeep serve\`)`);
     else { problems.push(e.message); out.push('token: invalid'); }
   }
+  const tokenFile = T.tokenPath(s.state_dir);
+  if (fs.existsSync(tokenFile)) out.push(`token file: ${FA.fileAccessLine(tokenFile)}`);
+  if (fs.existsSync(s.state_dir)) out.push(`state dir access: ${FA.fileAccessLine(s.state_dir, { dir: true })}`);
 
   out.push('toolchain:');
   for (const [bin, arg] of [['pdfinfo', '-v'], ['pdftoppm', '-v'], ['sqlite3', '-version']]) {
