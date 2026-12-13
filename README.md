@@ -52,7 +52,7 @@ From now on Claude can create new files in the folder, but it can change an exis
 docker exec everkeep everkeep token
 ```
 
-It prints two lines. The first is the secret path for claude.ai, the second the header for other clients:
+It prints two lines. The first is the secret path, for clients that cannot send headers; the second is the header, which claude.ai and the other clients send:
 
 ```
 /private_<token>/mcp
@@ -70,7 +70,7 @@ Treat both like a password: whoever has them can read and change your notes.
   ```
 
 - **Claude Desktop on the same computer:** install the Everkeep extension, see [Claude Desktop](https://github.com/st412m/everkeep/blob/main/docs/installation.md#claude-desktop). It runs an Everkeep of its own; point it at the same `everkeep-notes` folder.
-- **claude.ai in the browser, or the Claude apps:** they connect from the internet, so Everkeep needs a public HTTPS address. [Remote access](https://github.com/st412m/everkeep/blob/main/docs/remote-access.md) shows two free ways, step by step. Then, in **claude.ai → Settings → Connectors → Add custom connector**, paste `https://<your public address>/private_<token>/mcp`.
+- **claude.ai in the browser, or the Claude apps:** they connect from the internet, so Everkeep needs a public HTTPS address. [Remote access](https://github.com/st412m/everkeep/blob/main/docs/remote-access.md) shows two free ways, step by step. Then, in claude.ai, open **Customize → Connectors**, **Add → Add custom connector**, enter `https://<your public address>/mcp` and the request header `Authorization` with the value `Bearer <token>`. Signing in with [OAuth](https://github.com/st412m/everkeep/blob/main/docs/oauth.md) and the secret path are the other ways: [adding the connector](https://github.com/st412m/everkeep/blob/main/docs/remote-access.md#adding-the-connector).
 
 **6. Try it.**
 
@@ -171,7 +171,12 @@ Settings come from flags, environment variables and an optional JSON file (`EVER
 
 ## Connecting
 
-- **claude.ai, Claude Desktop connectors, the Claude apps:** **Settings → Connectors → Add custom connector** with `https://<your-host>/private_<token>/mcp`. The address must be public HTTPS: [remote access](https://github.com/st412m/everkeep/blob/main/docs/remote-access.md).
+- **claude.ai, Claude Desktop connectors, the Claude apps:** **Customize → Connectors**, **Add → Add custom connector** with `https://<your public address>/mcp`, in this order of preference:
+  1. the request header `Authorization: Bearer <token>`;
+  2. [OAuth](https://github.com/st412m/everkeep/blob/main/docs/oauth.md): you sign in once on Everkeep's page with the token, and the connector holds no token;
+  3. the secret path `https://<your public address>/private_<token>/mcp`, for clients that cannot send headers.
+
+  The address must be public HTTPS: [remote access](https://github.com/st412m/everkeep/blob/main/docs/remote-access.md#adding-the-connector).
 - **Claude Code:** over HTTP with the Bearer header, or on stdio:
 
   ```sh
@@ -183,7 +188,7 @@ Settings come from flags, environment variables and an optional JSON file (`EVER
 - **Claude Desktop on Windows or macOS:** the Everkeep extension, no address and no token, see [Claude Desktop](https://github.com/st412m/everkeep/blob/main/docs/installation.md#claude-desktop).
 - **Cursor and other clients:** the URL `http://127.0.0.1:3100/mcp` (or your HTTPS address) with the header `Authorization: Bearer <token>`, see [installation](https://github.com/st412m/everkeep/blob/main/docs/installation.md#other-clients).
 
-There is no OAuth: the token is the only key. A wrong path gets an empty 404, a wrong Bearer token 401.
+A wrong path gets an empty 404, a wrong Bearer token 401.
 
 ## Tools
 
@@ -246,7 +251,6 @@ With Docker, run the same commands inside the container: `docker exec everkeep e
 ## Limitations
 
 - **macOS is tested in CI only**, on GitHub's macOS runners, not yet on a real Mac; the Claude Desktop extension has been tested on Windows only. Reports are welcome.
-- **No OAuth.** The token in the path or the Bearer header is the only key.
 - **No delete.** `trash_file` moves a file into a trash directory, and only in a zone that has one.
 - **SQLite is read-only** and will stay so.
 - **Documents are read-only**, and scans are not recognized as text (no OCR).
@@ -257,7 +261,7 @@ With Docker, run the same commands inside the container: `docker exec everkeep e
 
 - **Claude shows no Everkeep tools.** Check that the container runs (`docker ps`), that the token in the URL or header is the current one (`everkeep token`), and for claude.ai that the HTTPS address answers from outside.
 - **Every write fails with `EACCES`.** The vault folder is not writable by the user Everkeep runs as (user id 1000 in Docker).
-- **400 / 401 / 403 / 404 / 405 / 406.** 401: wrong Bearer token. 404: wrong path or token in the path. 403: a `Host` or `Origin` that is neither local nor in `allowed_hosts`, on a server listening on `127.0.0.1`. 405: not `POST`. 406: the `Accept` header lists neither JSON nor event streams. 400: bad JSON, an unsupported protocol version, or request headers that disagree with the body.
+- **400 / 401 / 403 / 404 / 405 / 406.** 401: wrong Bearer token, or, with OAuth on, `/mcp` without one. 404: wrong path or token in the path. 403: a `Host` or `Origin` that is neither local nor in `allowed_hosts`, on a server listening on `127.0.0.1`. 405: not `POST`. 406: the `Accept` header lists neither JSON nor event streams. 400: bad JSON, an unsupported protocol version, or request headers that disagree with the body.
 - **Every write is refused and listings print `⚠ Policy: BROKEN MARKER`.** A `.vault-policy` file is broken and locks its zone. Fix it with `everkeep policy` or by hand.
 
 More: [troubleshooting](https://github.com/st412m/everkeep/blob/main/docs/troubleshooting.md).
@@ -278,6 +282,7 @@ More: [security](https://github.com/st412m/everkeep/blob/main/docs/security.md).
   [installation](https://github.com/st412m/everkeep/blob/main/docs/installation.md),
   [putting your files in](https://github.com/st412m/everkeep/blob/main/docs/your-files.md),
   [remote access](https://github.com/st412m/everkeep/blob/main/docs/remote-access.md),
+  [oauth](https://github.com/st412m/everkeep/blob/main/docs/oauth.md),
   [configuration](https://github.com/st412m/everkeep/blob/main/docs/configuration.md),
   [write policies](https://github.com/st412m/everkeep/blob/main/docs/policies.md),
   [tools](https://github.com/st412m/everkeep/blob/main/docs/tools.md),
@@ -289,6 +294,7 @@ More: [security](https://github.com/st412m/everkeep/blob/main/docs/security.md).
   [internals](https://github.com/st412m/everkeep/blob/main/docs/internals.md)
 - [Home Assistant app](https://github.com/st412m/ha-filesystem-mcp)
 - [Changelog](https://github.com/st412m/everkeep/blob/main/CHANGELOG.md)
+- [Privacy policy](https://github.com/st412m/everkeep/blob/main/PRIVACY.md)
 - Issues: problems of the server here; problems of installing or running the Home Assistant app in [ha-filesystem-mcp](https://github.com/st412m/ha-filesystem-mcp/issues)
 
 ## License

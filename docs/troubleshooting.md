@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Symptoms and what they mean: a client that shows no tools or old tools, HTTP status codes, seeing the requests, refused paths and writes, a server that does not start, and the image build. Start here when a connector misbehaves.
+Symptoms and what they mean: a client that shows no tools or old tools, HTTP status codes, seeing the requests, an OAuth sign-in that fails, refused paths and writes, a server that does not start, and the image build. Start here when a connector misbehaves.
 
 ## The client shows no Everkeep tools
 
@@ -26,6 +26,8 @@ The quick test for a stale schema is `write_file`: if it has no `rev` parameter,
 |---|---|
 | 404 | the path is not `/private_<token>/mcp` with the right token, nor `/mcp` with an `Authorization` header; the body is empty |
 | 401 | `/mcp` with an `Authorization` header whose token is wrong |
+| 401 with `WWW-Authenticate` | OAuth is on, and `/mcp` came without an `Authorization` header, or with a token that is neither the Everkeep token nor a valid access token; the client is meant to sign in, see [Signing in with OAuth](oauth.md) |
+| 400, 401, 403, 405, 413, 429, 503 on `/oauth/…` | an OAuth request was refused: `/oauth/token` and `/oauth/register` answer with an OAuth error body (`error`, `error_description`), the sign-in page with a page that says why; see [Signing in with OAuth fails](#signing-in-with-oauth-fails) |
 | 403 | the server listens on `127.0.0.1` and the `Host` or `Origin` header is neither local nor in `allowed_hosts`; see [remote access](remote-access.md#without-docker) |
 | 405 | a method other than `POST` (for example `GET`); the response carries `Allow: POST, OPTIONS` |
 | 406 | the `Accept` header is missing, empty, or lists none of `application/json`, `text/event-stream`, `application/*`, `*/*` |
@@ -58,7 +60,14 @@ Set `"log_requests": true` in the [config file](configuration.md#request-log) an
 - **Requests get 403 `(Host not local)`:** a tunnel or proxy on the same computer passes its public name to a server on `127.0.0.1`; add that name to `allowed_hosts`, see [remote access](remote-access.md#without-docker).
 - **Nothing arrives during a connection attempt:** the requests never reach the server. Look at the tunnel, the reverse proxy or the port forwarding.
 
-claude.ai connects from Anthropic's published egress range, `160.79.104.0/21`. Switch the log off when done.
+claude.ai connects from Anthropic's published addresses, `160.79.104.0/21` and `153.61.208.0/20` (see Anthropic's [IP addresses](https://platform.claude.com/docs/en/api/ip-addresses)). Switch the log off when done.
+
+## Signing in with OAuth fails
+
+- The sign-in page says `Unknown app`, with `client metadata document: redirects are not followed`, a connection error or `client metadata document: timed out`: this server cannot fetch the app's client metadata document. claude.ai answers with such a redirect in regions where it is not available. Set `oauth.cimd` to `false` (`EVERKEEP_OAUTH_CIMD=false`) and restart; see [Signing in with OAuth](oauth.md#when-claudeai-is-unreachable-from-the-server).
+- `That is not this server's token.`: the token you typed is not the one the server runs with. The token is where Everkeep runs: in the Home Assistant app on its Configuration tab; in Docker in the container log of the first start, or `docker compose exec everkeep everkeep token` (`docker exec everkeep everkeep token` without Compose); elsewhere `everkeep token`. After `everkeep token --new`, a running server keeps the old token until it is restarted.
+- `the form was not sent from this page`: the form's `Origin` is not the address in `oauth.public_url`. Either a proxy rewrites the `Origin` header, or `oauth.public_url` differs from the address your browser shows for the sign-in page. Set `oauth.public_url` to the public address exactly.
+- `This sign-in has expired`: the sign-in page was open for more than 10 minutes, or the server restarted in between. Start the sign-in again from the app.
 
 ## A path is refused
 

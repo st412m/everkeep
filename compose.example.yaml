@@ -22,6 +22,9 @@ services:
     # the paths in the file are container paths, e.g. "vault": "/vault".
     # environment:
     #   EVERKEEP_CONFIG: /config/everkeep.json
+    #   # OAuth sign-in, see docs/oauth.md; set EVERKEEP_OAUTH_CIMD only when this server cannot reach claude.ai:
+    #   EVERKEEP_OAUTH_PUBLIC_URL: https://notes.example.com/mcp
+    #   EVERKEEP_OAUTH_CIMD: "false"
     ports:
       # Loopback only: put a TLS reverse proxy in front for remote clients.
       # "3100:3100" opens it to the local network, where only the token protects it.

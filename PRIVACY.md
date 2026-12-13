@@ -1,0 +1,83 @@
+# Privacy Policy
+
+Last updated: 2026-12-13
+
+Everkeep has no telemetry, no analytics and no account of its own, and it sends nothing
+to its authors. It works on one folder, your vault, on the computer that runs it. What
+it keeps stays on that computer.
+
+## Network
+
+Everkeep either listens for requests or talks over stdio:
+
+- **HTTP:** `everkeep serve`, the Docker image and the Home Assistant app listen on a
+  port. Every request that reaches the tools needs the token, or an OAuth access token
+  when OAuth is on.
+- **stdio:** the Claude Desktop extension and Claude Code on stdio start Everkeep
+  themselves and talk to it through its standard input and output. It opens no port.
+
+It makes one kind of outbound request, and only when OAuth is on (`oauth.public_url` is
+set) and `oauth.cimd` is not `false`: when an app whose client id is an `https` address
+asks for a sign-in, Everkeep fetches the app's client metadata document from that
+address. The request is a `GET` with the User-Agent `everkeep/<version>` and
+`Accept: application/json`; it carries no cookies, no credentials and no body. Redirects
+are not followed, and private, local and cloud metadata addresses are refused. A
+document is kept in memory as long as its `Cache-Control` header allows, at most a day;
+a failed fetch is kept for 30 seconds. See
+[apps Everkeep accepts](docs/oauth.md#apps-everkeep-accepts).
+
+Nothing else leaves the machine. `pdfinfo`, `pdftoppm` and `sqlite3` run locally.
+
+## What it keeps
+
+- **The vault:** your files. Everkeep changes them only through its tools, under the
+  write policies you set.
+- **The state directory** (`~/.local/state/everkeep` by default; `state_dir` or
+  `EVERKEEP_STATE_DIR` move it; `/data` in Docker):
+  - the token, in the file `token`;
+  - the document cache, `doc-cache`: the text extracted from your documents, so copies
+    of vault content;
+  - with OAuth, `oauth-grants.json`: a SHA-256 fingerprint of the token, SHA-256 hashes
+    of the refresh tokens, and for each sign-in the app's client id, the name the app
+    gave, its redirect address and the times; for each app that registered itself, its
+    name and redirect addresses;
+  - for the Claude Desktop extension, the list of folders it has set up
+    (`first-run.json`) and a record of the read-only markers it wrote
+    (`readonly-folders.json`).
+
+OAuth authorization codes and access tokens are kept in memory only.
+
+The token file and `oauth-grants.json` are readable by your user only: mode 0600 on
+macOS and Linux; on Windows, where the mode does nothing, an access list for your user
+and SYSTEM only. On Windows the default state directory gets the same access list. See
+[the state directory](docs/configuration.md#the-state-directory).
+
+## The sign-in page
+
+With OAuth on, Everkeep serves its own sign-in page. It has no script and loads nothing
+from elsewhere. The token typed there is compared with the server's token and is never
+stored or logged.
+
+## Logs
+
+Everkeep writes its log to the standard error stream only, never to a file of its own:
+
+- one line for each answer of `/mcp` and of the OAuth paths with status 400 or higher
+  (except the 404 for a wrong path): the method, the status, the reason, the JSON-RPC
+  method and the `MCP-Protocol-Version` header. Never the token, the path or the body;
+- with `log_requests` on, one line for each HTTP request: the time, the client address,
+  the method, the path with a token in it masked, the status, the size, the
+  `MCP-Protocol-Version` header and the user agent. For a sign-in request the path
+  includes its query: the app's client id, its redirect address, the PKCE challenge and
+  the state, none of them a secret. See
+  [request log](docs/configuration.md#request-log).
+
+## What your AI client receives
+
+Tool answers carry your vault's content, file names and paths to the MCP client you
+connected Everkeep to, such as Claude, Claude Code or Claude Desktop. What that client
+does with them is governed by its own privacy policy.
+
+## Contact
+
+Questions about this policy: [GitHub issues](https://github.com/st412m/everkeep/issues).

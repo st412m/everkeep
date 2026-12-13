@@ -123,8 +123,13 @@ const EXTERNAL = new Set([
   'http://<ha-host>:3100/mcp', 'https://<device>.<tailnet>.ts.net', 'http://127.0.0.1:3100', 'http://localhost:3100',
   'https://<words>.trycloudflare.com', 'trycloudflare.com', '/mcp', 'localhost', '127.0.0.1', '[::1]', '0.0.0.0', '--host 0.0.0.0',
   '/.well-known/…', '(Host not local)', '(Origin not local)', '(not found)', '(unauthorized)', '/private_***',
-  // Anthropic's published egress range, an external fact
-  '160.79.104.0/21',
+  // Anthropic's published egress ranges, an external fact
+  '160.79.104.0/21', '153.61.208.0/20',
+  // OAuth paths for the prefix example https://host.example/everkeep/mcp, derived by describe() in oauth.js
+  '/everkeep/mcp', '/.well-known/oauth-protected-resource/everkeep/mcp', '/.well-known/oauth-authorization-server/everkeep',
+  '/.well-known/openid-configuration/everkeep', '/everkeep/.well-known/…', '/everkeep/oauth/…',
+  // everkeep oauth inside the Docker container
+  'docker exec everkeep everkeep oauth list',
   // SQLite's own EXPLAIN QUERY PLAN vocabulary
   'CO-ROUTINE', 'SCAN (subquery-N)',
   // the Home Assistant app (its options and files are checked in the app source when given)

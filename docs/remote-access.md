@@ -103,16 +103,28 @@ A Cloudflare Quick Tunnel gets a new name on every start, so `allowed_hosts` wou
 
 ## Adding the connector
 
-1. Show the token: `docker exec everkeep everkeep token`. The first line is `/private_<token>/mcp`.
-2. Join your public address and that line: `https://<your public address>/private_<token>/mcp`.
-3. In claude.ai: **Settings → Connectors → Add custom connector**, give it a name (for example `Everkeep`) and paste the URL. The connector then appears in Claude Desktop and the Claude apps signed in to the same account.
+claude.ai can connect in three ways. Use the first one your connector dialog offers.
 
-To check the address from any computer, ask for the tool list:
+1. **The request header.** Show the token: `docker exec everkeep everkeep token`. In claude.ai open **Customize → Connectors**, then **Add → Add custom connector**, give it a name (for example `Everkeep`) and the URL `https://<your public address>/mcp`. Then add the token as a header. Claude sends a header value exactly as you enter it:
+   - where the dialog offers **No sign-in** with **Request headers**: the header name `Authorization` and the value `Bearer <token>`;
+   - where it offers an **API key** with **Send as** `Authorization: Bearer`: the token alone.
+2. **OAuth.** Turn it on in Everkeep, add the connector with the URL `https://<your public address>/mcp` and no header, and sign in once on Everkeep's page with the token. See [Signing in with OAuth](oauth.md).
+3. **The secret path**, for clients that cannot send headers. Join your public address and the first line `everkeep token` prints: `https://<your public address>/private_<token>/mcp`, and add the connector with that URL.
+
+The connector then appears in Claude Desktop and the Claude apps signed in to the same account.
+
+To check the address from any computer, ask for the tool list with the header:
+
+```sh
+curl -s -X POST "https://<your public address>/mcp" -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -H "Accept: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+or with the secret path:
 
 ```sh
 curl -s -X POST "https://<your public address>/private_<token>/mcp" -H "Content-Type: application/json" -H "Accept: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-A long JSON answer listing tools means the path works. An empty answer with status 404 means a wrong token in the URL; no answer at all means the tunnel or proxy does not reach Everkeep.
+A long JSON answer listing tools means the address and the token work. An empty answer with status 401 means a wrong token in the header (or, with OAuth on, no header); status 404 means a wrong token in the path. No answer at all means the tunnel or proxy does not reach Everkeep.
 
-The URL is a password: anyone who has it can read and change your notes. If it leaks, make a new token with `docker exec everkeep everkeep token --new`, restart Everkeep with `docker restart everkeep` (the running server keeps the old token until then), and update the connector.
+The token is a password, and so is the secret path that carries it: anyone who has either can read and change your notes. If one leaks, make a new token with `docker exec everkeep everkeep token --new`, restart Everkeep with `docker restart everkeep` (the running server keeps the old token until then), and update the connector; a connector that signed in with OAuth signs in again.

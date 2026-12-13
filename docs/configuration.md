@@ -7,7 +7,7 @@ Where Everkeep takes its settings from, every key, the token, the state director
 In this order, the first that sets a value wins:
 
 1. command-line flags: `--vault`, `--host`, `--port`, `--token-file`;
-2. environment variables: `EVERKEEP_VAULT`, `EVERKEEP_STATE_DIR`, `EVERKEEP_TOKEN`, `EVERKEEP_CONFIG`;
+2. environment variables: `EVERKEEP_VAULT`, `EVERKEEP_STATE_DIR`, `EVERKEEP_TOKEN`, `EVERKEEP_CONFIG`, `EVERKEEP_OAUTH_PUBLIC_URL`, `EVERKEEP_OAUTH_CIMD`;
 3. the config file;
 4. the defaults.
 
@@ -22,11 +22,15 @@ The config file is the one named by `EVERKEEP_CONFIG` (it must exist), else `~/.
   "log_requests": false,
   "max_doc_bytes": 52428800,
   "max_text_bytes": 20971520,
+  "max_scan_bytes": 1073741824,
   "extract_timeout_s": 60,
   "cache_max_mb": 512,
+  "text_charset_fallback": "windows-1251",
   "policy_page": { "mode": "token" }
 }
 ```
+
+It has no `oauth` key: that key turns OAuth on, see [Signing in with OAuth](oauth.md).
 
 ## Keys
 
@@ -44,6 +48,7 @@ The config file is the one named by `EVERKEEP_CONFIG` (it must exist), else `~/.
 | `text_charset_fallback` | | `"windows-1251"` | Charset for plain text that is not valid UTF-8: such a file is read in it and edits are written back in it; a character it cannot store refuses the edit. Single-byte charsets with all 256 bytes defined (windows-1251, koi8-r, windows-1252, …). New files are always UTF-8. |
 | `extract_timeout_s` | | `60` | Time one document may take to extract. |
 | `cache_max_mb` | | `512` | Size of the document cache; the least recently used entries go first. |
+| `oauth` | `EVERKEEP_OAUTH_PUBLIC_URL`, `EVERKEEP_OAUTH_CIMD` | none: OAuth off | An object with three keys. `public_url` (required in the object; env `EVERKEEP_OAUTH_PUBLIC_URL`) turns OAuth on. `private_path` (default `true`): `false` turns the secret path off. `cimd` (default `true`; env `EVERKEEP_OAUTH_CIMD`, `true` or `false`): `false` makes apps register themselves instead of being fetched. See [Signing in with OAuth](oauth.md). |
 | `policy_page` | | `{"mode": "token"}` | "token": the Vault policies page on the MCP port, at the connector path with /policies in place of /mcp. "off": no page. `{"mode": "ha-ingress", "port": 3101, "users": []}` in the Home Assistant app only. |
 | `$comment` | | | Free text, ignored. |
 
@@ -51,13 +56,17 @@ The Docker image sets `EVERKEEP_VAULT=/vault` and `EVERKEEP_STATE_DIR=/data`; a 
 
 ## The state directory
 
-It holds two things: the file `token` and the folder `doc-cache`. Everkeep creates it on start with mode 0700. It must be outside the vault, so that no tool can read the token or the cache; a state directory inside the vault stops the start:
+It holds the file `token`, the folder `doc-cache` and, with OAuth on, the file `oauth-grants.json` (see [Signing in with OAuth](oauth.md#where-it-is-stored)). Everkeep creates it on start with mode 0700; the token file and `oauth-grants.json` get mode 0600. It must be outside the vault, so that no tool can read the token or the cache; a state directory inside the vault stops the start:
 
 ```text
 everkeep: state_dir /srv/notes/state is inside the vault /srv/notes: it holds the token and the document cache, which the tools must not reach
 ```
 
 If it cannot be written, the start stops with a message that names the directory, the user id of the process and the owner of the directory.
+
+On Windows the mode does nothing, and a folder under your profile may let other accounts read what is in it. So Everkeep gives the token file and `oauth-grants.json` an access list of their own: full control for this user and SYSTEM only, nothing inherited from the folder. The state directory itself gets the same only when it is the default one, `~/.local/state/everkeep` in your user profile; a state directory you name yourself (`state_dir`, `EVERKEEP_STATE_DIR`) is left as it is. When an access list cannot be set, the file is still written and a warning on stderr says so.
+
+`check-config` shows who can open them, on every system: `token file:`, `state dir access:` and, with a grant store, `oauth store:` (see [`check-config`](#check-config)). On Windows a protected one reads `this user and SYSTEM only (inheritance off)`. One that is not reads `NOT protected:` with the reason, such as `it inherits its folder's access list` for a state directory you named yourself, and ends with the `icacls` command that fixes it.
 
 ## The token
 
@@ -79,7 +88,7 @@ everkeep: Bearer header: Authorization: Bearer <token>
 everkeep: shown once; `everkeep token` shows it again
 ```
 
-`everkeep token` prints the two lines again: the path for claude.ai and the Bearer header. `everkeep token --new` replaces the saved token and prints the new lines; every connected client must then be updated, and a running server keeps the old token until it is restarted.
+`everkeep token` prints the two lines again: the secret path, for clients that cannot send headers, and the Bearer header. `everkeep token --new` replaces the saved token and prints the new lines; every connected client must then be updated, and a running server keeps the old token until it is restarted.
 
 A token you bring yourself must be at least 32 characters of `A-Z a-z 0-9 . _ ~ -` (it is also part of a URL path). Anything else stops the start, with the hint to use a generated one:
 
@@ -121,18 +130,32 @@ With `"log_requests": true` every HTTP request produces one line on stderr:
 [req] 2026-10-13T10:56:25.478Z 160.79.106.34 POST /private_***/mcp -> 200 172B pv=- ua="Claude-User"
 ```
 
-Fields: UTC time, client address (`CF-Connecting-IP`, then the first `X-Forwarded-For` address, then the socket address), method, path with the token masked as `/private_***`, status, response size, the `MCP-Protocol-Version` header (`-` when absent), user agent. Refused requests carry `(not found)`, `(unauthorized)`, `(Host not local)` or `(Origin not local)` at the end. How to use it: [troubleshooting](troubleshooting.md#seeing-the-requests).
+Fields: UTC time, client address (`CF-Connecting-IP`, then the first `X-Forwarded-For` address, then the socket address), method, path with the token masked as `/private_***`, status, response size, the `MCP-Protocol-Version` header (`-` when absent), user agent. Refused requests carry `(not found)`, `(unauthorized)`, `(Host not local)` or `(Origin not local)` at the end; with OAuth on, requests to its paths carry `(oauth)`. How to use it: [troubleshooting](troubleshooting.md#seeing-the-requests).
+
+The path is printed with its query, cut at 120 characters. For a sign-in request that is the query of `/oauth/authorize`: the app's client id, its redirect address, the PKCE challenge and the state, none of them a secret:
+
+```text
+[req] 2026-12-13T14:44:49.509Z 127.0.0.1 GET /oauth/authorize?response_type=code&client_id=https%3A%2F%2Fclient.example%2Foauth%2Fmetadata.json&redirect_uri=http%3A% -> 400 1447B pv=- ua="-" (oauth)
+```
+
+Whether `log_requests` is on or not, every answer of `/mcp` and of the OAuth paths with status 400 or higher writes one line, except the empty 404 for a wrong path: the method, the status and the reason, then the JSON-RPC method and the `MCP-Protocol-Version` header when they are known. It never carries the token, the path or the body:
+
+```text
+everkeep: http POST 401 (no bearer token)
+everkeep: http POST 400 (Invalid params: _meta "io.modelcontextprotocol/protocolVersion" is required) rpc tools/list MCP-Protocol-Version 2024-01-01
+everkeep: http GET 400 (oauth authorize: invalid_client)
+```
 
 ## `check-config`
 
 ```sh
-everkeep check-config --vault /home/me/notes
+EVERKEEP_VAULT=/home/me/notes everkeep check-config
 ```
 
 ```text
 everkeep 1.2.0
 config file: none (looked in /home/me/.config/everkeep/config.json)
-vault: /home/me/notes (flag --vault) - directory
+vault: /home/me/notes (env EVERKEEP_VAULT) - directory
 vault case: case-sensitive vault
 state dir: /home/me/.local/state/everkeep (default)
 listen: 127.0.0.1:3100 (host default, port default)
@@ -140,7 +163,12 @@ allowed hosts: none
 log_requests: false
 policy page: token (on the MCP port: the connector path with /policies in place of /mcp)
 limits: max_doc_bytes 52428800, max_text_bytes 20971520, extract_timeout_s 60, cache_max_mb 512
+text_charset_fallback: windows-1251
+max_scan_bytes: 1073741824
+oauth: off
 token: /home/me/.local/state/everkeep/token
+token file: this user only (mode 600)
+state dir access: this user only (mode 700)
 toolchain:
   pdfinfo: 25.12.0
   pdftoppm: 25.12.0
@@ -148,6 +176,18 @@ toolchain:
   doclines: 0.1.1
 
 ok
+```
+
+With `EVERKEEP_OAUTH_PUBLIC_URL` set to `https://notes.example.com/mcp` the `oauth:` line becomes
+
+```text
+oauth: on (env EVERKEEP_OAUTH_PUBLIC_URL), resource https://notes.example.com/mcp, issuer https://notes.example.com, private path on
+```
+
+and, once there are sign-ins or registered apps, a line follows `state dir access:`:
+
+```text
+oauth store: this user only (mode 600)
 ```
 
 It exits with 0 when everything is in order and 1 with a list of problems otherwise. `vault case` says whether the vault's file system ignores letter case; the protection does not depend on it (see [policies](policies.md#letter-case)).

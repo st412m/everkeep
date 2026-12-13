@@ -27,6 +27,12 @@ For a text file, without parameters it returns the file's bare contents. `head` 
 
 `offset` past the end of the file is an error; `limit` past the end is clipped.
 
+Plain text that is not valid UTF-8 is read in the charset named by `text_charset_fallback` (`windows-1251` by default, see [configuration](configuration.md#keys)), whole, with `head`/`tail` or as a range. With `offset`/`limit` the header says so:
+
+```text
+/vault/notes/old.txt · rev 26ca2aa6 · lines 1-2 of 3 · charset windows-1251 (not valid UTF-8)
+```
+
 A document (PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, MSG, text in UTF-16) comes back as numbered lines, with page, sheet or slide markers on lines of their own, and a header without `rev`:
 
 ```text
@@ -39,7 +45,13 @@ A document (PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, MSG, text in UTF-1
 
 ### `read_multiple_files`
 
-`paths` (array of strings). Returns each file whole, under a `=== <path> ===` header; documents as numbered lines, as `read_text_file`. A file that fails gets an `ERROR:` line instead of stopping the batch. Files inside a trash directory are skipped. There is no size cap, so read large files one at a time.
+`paths` (array of strings). Returns each file whole, under a `=== <path> ===` header; documents as numbered lines, as `read_text_file`. Plain text that is not valid UTF-8 is read in `text_charset_fallback`, and its header names the charset:
+
+```text
+=== /vault/notes/old.txt (windows-1251, not valid UTF-8) ===
+```
+
+A file that fails gets an `ERROR:` line instead of stopping the batch. Files inside a trash directory are skipped. There is no size cap, so read large files one at a time.
 
 ### `read_media_file`
 
@@ -90,6 +102,13 @@ Returns, per file, a header line with path, `rev` and line count, then the match
   L8 (p.1): Temperature −40 105
 ```
 
+Plain text that is not valid UTF-8 is searched in `text_charset_fallback`, and its header names the charset:
+
+```text
+/vault/notes/old.txt · rev 26ca2aa6 · 3 lines · charset windows-1251 (not valid UTF-8)
+  2: Купить хлеб
+```
+
 The footer counts matches, files and scanned bytes. The output format and the full workflow are in [search-and-edit.md](search-and-edit.md); documents in [documents.md](documents.md#searching-documents).
 
 Skipped: symlinks, binary files (a NUL byte in the first 4 KB) that are not documents, files over max_scan_bytes (1 GiB by default), `.git`, `node_modules`, `.svn`, `.hg`, and trash directories. The answer stops at `max_results` or at about 60 KB, whichever comes first, and then ends with a `⚠ TRUNCATED` line. The search runs in a worker thread that is stopped after 10 seconds.
@@ -103,6 +122,14 @@ Skipped: symlinks, binary files (a NUL byte in the first 4 KB) that are not docu
 ### `write_file`
 
 `path`, `content` (required), `rev`. Creates or overwrites a file, creating parent directories as needed. Returns `Written:` or `Overwritten:` with the new `rev`. In a zone with `overwrite: "rev"`, overwriting an existing file requires its current `rev`; creating a new file does not. In an `overwrite: "never"` zone an existing file cannot be overwritten. An existing document (PDF, Word…) is not overwritten.
+
+A new file is written in UTF-8. An existing file that is not valid UTF-8 is overwritten in `text_charset_fallback`, and the reply says so:
+
+```text
+Overwritten: /vault/notes/old.txt · rev 6a638e8c · charset windows-1251 (not valid UTF-8)
+```
+
+A character that charset cannot store refuses the whole write, as in `edit_file` below.
 
 ### `edit_file`
 
@@ -119,6 +146,14 @@ Two edit shapes, not mixed in one call:
 - `{startLine, endLine, newText}` replaces lines `startLine`–`endLine` inclusive. Omitting `endLine` inserts before `startLine`; `startLine` = line count + 1 appends. Requires `rev`.
 
 The reply carries the new `rev`. The semantics of line edits are in [search-and-edit.md](search-and-edit.md). In a zone with `overwrite: "rev"` every edit needs `rev`, including `oldText` edits; in an `overwrite: "never"` zone editing is refused. Documents are not edited.
+
+A file read in `text_charset_fallback` is written back in that charset. A character the charset cannot store refuses the whole edit:
+
+```text
+Error: Refused - /vault/notes/old.txt is windows-1251 text (not valid UTF-8), and windows-1251 has no "✓" (U+2713). Nothing was written.
+```
+
+A file that starts as valid UTF-8 and has bytes that are not valid UTF-8 further on is refused, as an edit would destroy those bytes; so is a file that is not valid UTF-8 and looks binary (a NUL byte near the start).
 
 ### `create_directory`
 
@@ -158,7 +193,7 @@ Policy: none - unrestricted (no .vault-policy marker above this directory).
 
 ### `get_file_info`
 
-`path`. JSON with `path`, `size`, `isFile`, `isDirectory`, `created`, `modified`; for a file also `format` (the detected type, such as `"Word document (.docx)"` or `"plain text"`), and for text files up to max_scan_bytes (1 GiB by default) `lines` and `rev`.
+`path`. JSON with `path`, `size`, `isFile`, `isDirectory`, `created`, `modified`; for a file also `format` (the detected type, such as `"Word document (.docx)"` or `"plain text"`), and for text files up to max_scan_bytes (1 GiB by default) `lines` and `rev`, plus `charset` when the file is not valid UTF-8 and is read in `text_charset_fallback`.
 
 ### `list_allowed_directories`
 

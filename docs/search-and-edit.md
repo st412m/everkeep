@@ -50,7 +50,7 @@ The reply carries the new `rev`. Use it for the next edit to the same file.
 
 ## `rev`
 
-`rev` is the first 8 hex characters of the SHA-256 of the file's content. Every step above reports it, and so do `get_file_info`, `write_file` and every `edit_file` reply.
+`rev` is the first 8 hex characters of the SHA-256 of the file's bytes as they are on disk, whatever charset the file is in. Every step above reports it, and so do `get_file_info`, `write_file` and every `edit_file` reply.
 
 A line edit without `rev` is refused. A line edit whose `rev` no longer matches the file is refused and nothing is written: the file changed since you read it, so the line numbers may point somewhere else. Re-read and redo the edit. `oldText` edits do not need `rev`, except in a zone with `overwrite: "rev"` (see [policies.md](policies.md)).
 

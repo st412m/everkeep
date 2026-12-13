@@ -61,7 +61,7 @@ function consentPage({ appHost, appName, verified, redirectHost, loopback, resou
   lines.push(`<form method="post">
 <input type="hidden" name="request_id" value="${escapeHtml(requestId)}">
 <label>Everkeep token <input type="password" name="token" autocomplete="off" autofocus></label>
-<p class="hint">Run "everkeep token" where Everkeep runs and paste the token (the Bearer line or the connector path work too).</p>
+<p class="hint">Find the token where Everkeep runs. Home Assistant: the app's Configuration tab. Docker: the container log of the first start, or docker compose exec everkeep everkeep token. Elsewhere: everkeep token. The Bearer line or the connector path work too.</p>
 <div class="buttons"><button name="action" value="approve">Approve</button> <button name="action" value="deny">Deny</button></div>
 </form>`);
   return documentOf('Sign in to Everkeep', `<h1>Sign in to Everkeep</h1>\n${lines.join('\n')}`);

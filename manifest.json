@@ -17,6 +17,7 @@
   "documentation": "https://github.com/st412m/everkeep#readme",
   "support": "https://github.com/st412m/everkeep/issues",
   "license": "MIT",
+  "privacy_policies": ["https://github.com/st412m/everkeep/blob/main/PRIVACY.md"],
   "icon": "icon.png",
   "keywords": [
     "notes",

@@ -119,7 +119,7 @@ In Windows PowerShell, type `npx.cmd` where these pages say `npx`. Under PowerSh
 
 The command `everkeep init` creates `~/everkeep` (`%USERPROFILE%\everkeep` on Windows; or the folder you name: `everkeep init /home/me/notes`), writes an instruction file into it — `CLAUDE.md`, or `AGENTS.md` with `--agent other` — and a starter policy (edits need the current rev, trash on), and saves the folder as the default vault in `~/.config/everkeep/config.json`. It never changes a file, marker or setting that already exists, so running it again is safe. `--vault DIR` and `EVERKEEP_VAULT` still name another vault.
 
-On the first start it creates the token and prints it once, with the claude.ai path and the Bearer line. `npx --yes --package=everkeep everkeep token` shows it again.
+On the first start it creates the token and prints it once, with the secret path and the Bearer line. `npx --yes --package=everkeep everkeep token` shows it again.
 
 macOS is tested in CI on GitHub's macOS runners, not yet on a real Mac. Reports are welcome.
 
