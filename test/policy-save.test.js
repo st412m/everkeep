@@ -8,7 +8,6 @@ const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./helpers.js');
 
-process.env.ALLOW_LOCAL = 'true';
 const S = require('../src/server.js');
 const P = require('../src/policy.js');
 const SP = require('../src/safepath.js');
@@ -29,7 +28,7 @@ const rev = text => crypto.createHash('sha256').update(text, 'utf8').digest('hex
 
 let page, base;
 test.before(async () => {
-  page = require('../src/policy-page.js').createPolicyPage({ vault: V });
+  page = require('../src/policy-page.js').createPolicyPage({ vault: V, trustLocal: true });
   await new Promise(r => page.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${page.address().port}`;
 });

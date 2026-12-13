@@ -7,8 +7,6 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 
-// Read when policy-page.js is loaded.
-process.env.ALLOW_LOCAL = 'true';
 const S = require('../src/server.js');
 const H = require('../src/http.js');
 const { createPolicyPage } = require('../src/policy-page.js');
@@ -28,7 +26,7 @@ test.before(async () => {
   server = http.createServer(H.createHttpHandler({ token: TOKEN, host: '127.0.0.1', maxBodyBytes: 1024, logRequests: true, log: m => logs.push(m) }));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   port = server.address().port;
-  page = createPolicyPage({ vault: V, users: [] });
+  page = createPolicyPage({ vault: V, users: [], trustLocal: true });
   await new Promise(r => page.listen(0, '127.0.0.1', r));
   pagePort = page.address().port;
 });

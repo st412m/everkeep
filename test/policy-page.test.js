@@ -5,11 +5,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-// Read when policy-page.js is loaded.
-process.env.ALLOW_LOCAL = 'true';
 const V = fs.mkdtempSync(path.join(os.tmpdir(), 'everkeep-page-'));
 const { pageUserAllowed, createPolicyPage } = require('../src/policy-page.js');
-const server = createPolicyPage({ vault: V, users: ['alice', '  ', ''] });
+const server = createPolicyPage({ vault: V, users: ['alice', '  ', ''], trustLocal: true });
 
 test.after(() => fs.rmSync(V, { recursive: true, force: true }));
 

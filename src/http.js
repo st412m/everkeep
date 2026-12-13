@@ -10,7 +10,9 @@
  * clients treat the server as authless and never start OAuth), and 401 is
  * returned only when an Authorization header was sent and is wrong. Neither the
  * token nor the request path is logged; log_requests prints the path with the
- * token masked.
+ * token masked. Every /mcp answer with status >= 400 except the auth-front 404
+ * is logged as one line (method, status, reason, JSON-RPC method,
+ * MCP-Protocol-Version), never the token or the path.
  *
  * On a localhost bind (127.0.0.1, localhost, ::1) a Host or Origin header that
  * is not localhost, nor a name in allowed_hosts, is refused with 403 (DNS
@@ -140,6 +142,11 @@ function clientIp(req) {
     || '-';
 }
 
+// Control characters become spaces; at most max characters.
+function clean(s, max) {
+  return String(s).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
+}
+
 function requestLine(req, status, bytes, note) {
   const ua = req.headers['user-agent'] || '-';
   const pv = req.headers['mcp-protocol-version'];
@@ -245,15 +252,17 @@ function acceptsMcp(header) {
     .some(type => ACCEPTED_MEDIA.has(type));
 }
 
-// An unexpected exception answers 500; the process keeps serving.
-function internalError(res, e) {
+// An unexpected exception answers 500; the process keeps serving. A failing
+// log does not break the 500.
+function internalError(req, res, e, logAnswer) {
   process.stderr.write(`request failed: ${e && e.stack || e}\n`);
   if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } }));
+  try { logAnswer(req, 500, `failed: ${(e && e.name) || 'Error'}`); } catch {}
 }
 
 // /mcp, past the auth front.
-async function transport(req, res, { maxBodyBytes, onTooLarge }) {
+async function transport(req, res, { maxBodyBytes, onTooLarge, logAnswer }) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, DELETE');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name');
@@ -262,9 +271,10 @@ async function transport(req, res, { maxBodyBytes, onTooLarge }) {
 
   // The server sends no notifications, so the GET SSE channel is declined with
   // 405 (allowed by the Streamable HTTP transport).
-  if (req.method !== 'POST') { res.writeHead(405, { 'Allow': 'POST, OPTIONS' }); res.end(); return; }
+  if (req.method !== 'POST') { logAnswer(req, 405, 'method not allowed'); res.writeHead(405, { 'Allow': 'POST, OPTIONS' }); res.end(); return; }
 
   if (!acceptsMcp(req.headers['accept'])) {
+    logAnswer(req, 406, 'not acceptable');
     res.writeHead(406);
     res.end(JSON.stringify({ error: 'Not Acceptable: Client must accept application/json or text/event-stream' }));
     return;
@@ -278,19 +288,20 @@ async function transport(req, res, { maxBodyBytes, onTooLarge }) {
     return;
   }
   try {
-    await answer(req, res, r.body);
+    await answer(req, res, r.body, logAnswer);
   } catch (e) {
-    internalError(res, e);
+    internalError(req, res, e, logAnswer);
   }
 }
 
-async function answer(req, res, raw) {
+async function answer(req, res, raw, logAnswer) {
   let body;
   try { body = JSON.parse(raw.toString('utf8')); }
-  catch { res.writeHead(400); res.end('Bad JSON'); return; }
+  catch { logAnswer(req, 400, 'invalid JSON'); res.writeHead(400); res.end('Bad JSON'); return; }
 
-  if (isModernHttpRequest(req.rawHeaders, body)) return answerModern(req, res, body);
+  if (isModernHttpRequest(req.rawHeaders, body)) return answerModern(req, res, body, logAnswer);
   if (Array.isArray(body) && body.some(r => S.isModernRequest(r))) {
+    logAnswer(req, 400, 'batch in protocol 2026-07-28', 'batch');
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: protocol 2026-07-28 takes one request per POST, not a batch' } }));
     return;
@@ -298,6 +309,7 @@ async function answer(req, res, raw) {
 
   const versionError = protocolHeaderError(req.rawHeaders, body);
   if (versionError) {
+    logAnswer(req, 400, versionError.error.message, Array.isArray(body) ? 'batch' : body && body.method);
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(versionError));
     return;
@@ -321,13 +333,14 @@ async function answer(req, res, raw) {
 
 // One 2026-07-28 request. Status by outcome: 200 result, 202 notification,
 // 404 unknown method (-32601), 400 any other error.
-async function answerModern(req, res, body) {
+async function answerModern(req, res, body, logAnswer) {
   let resp = null;
   const version = S.metaVersion(body);
   if (typeof version === 'string' && version !== '') resp = modernHeaderError(req.rawHeaders, body);
   if (!resp) resp = await S.handleModernRequest(body);
   if (resp === null) { res.writeHead(202); res.end(); return; }
   const status = !resp.error ? 200 : resp.error.code === -32601 ? 404 : 400;
+  if (status === 400 || status === 404) logAnswer(req, status, resp.error.message, body.method);
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(resp));
 }
@@ -358,6 +371,16 @@ function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logR
   const localGuards = isLocalBind(host);
   const allowed = allowedHostnames(allowedHosts);
 
+  // One line per answer with status >= 400: method, status, reason, JSON-RPC
+  // method when known, MCP-Protocol-Version when sent. Never the token or the path.
+  const logAnswer = (req, status, reason, rpc = null) => {
+    let line = `everkeep: http ${req.method} ${status} (${clean(reason, 160)})`;
+    if (rpc !== null && rpc !== undefined) line += ` rpc ${clean(rpc, 64)}`;
+    const version = req.headers['mcp-protocol-version'];
+    if (version !== undefined) line += ` MCP-Protocol-Version ${clean(version, 40)}`;
+    log(token ? line.split(token).join('[token]') : line);
+  };
+
   const listener = (req, res) => {
     let note = '';
     if (logRequests) {
@@ -369,14 +392,14 @@ function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logR
     if (verdict === 'not_found') { note = '(not found)'; return bare(res, 404); }
     if (verdict === 'unauthorized') {
       note = '(unauthorized)';
-      log(`everkeep: http ${req.method} 401 (wrong bearer token)`);
+      logAnswer(req, 401, 'wrong bearer token');
       return bare(res, 401);
     }
     if (localGuards) {
       const h = hostRefusal(req.headers.host, allowed);
-      if (h) { note = '(Host not local)'; log(`everkeep: http ${req.method} 403 (Host not local)`); return forbidden(res, h); }
+      if (h) { note = '(Host not local)'; logAnswer(req, 403, 'Host not local'); return forbidden(res, h); }
       const o = originRefusal(req.headers.origin, allowed);
-      if (o) { note = '(Origin not local)'; log(`everkeep: http ${req.method} 403 (Origin not local)`); return forbidden(res, o); }
+      if (o) { note = '(Origin not local)'; logAnswer(req, 403, 'Origin not local'); return forbidden(res, o); }
     }
     if (verdict === 'page' && policyPage === null) { note = '(not found)'; return bare(res, 404); }
     if (verdict === 'page') {
@@ -389,8 +412,9 @@ function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logR
     }
     transport(req, res, {
       maxBodyBytes,
-      onTooLarge: () => { note = '(too large)'; log(`everkeep: http ${req.method} 413 (body too large)`); },
-    }).catch(e => internalError(res, e));
+      onTooLarge: () => { note = '(too large)'; logAnswer(req, 413, 'body too large'); },
+      logAnswer,
+    }).catch(e => internalError(req, res, e, logAnswer));
   };
   listener.localGuards = localGuards;
   return listener;

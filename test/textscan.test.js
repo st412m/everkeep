@@ -13,7 +13,7 @@ const { tmpDir } = require('./helpers.js');
 const W = CS.singleByteCodec('windows-1251');
 const sha8 = b => crypto.createHash('sha256').update(b).digest('hex').slice(0, 8);
 
-// The whole-file reading: textOf, then stripBom() and splitLines() of server.js.
+// The whole-file reading: textOf, the BOM dropped, then splitLines() of server.js.
 function whole(buf, stripBom) {
   const t = CS.textOf(buf, W);
   let text = t.text;

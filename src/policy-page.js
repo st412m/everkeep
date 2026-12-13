@@ -27,8 +27,8 @@ const { VERSION } = require('./version');
 const PAGE_BODY_LIMIT = B.MiB;
 
 const SUPERVISOR_IP = '172.30.32.2';
-// Local testing only (`ALLOW_LOCAL=true`).
-const ALLOW_LOCAL = process.env.ALLOW_LOCAL === 'true';
+// Tests only: localhost counts as the Supervisor (createPolicyPage({ trustLocal: true })).
+let TRUST_LOCAL = false;
 
 // Set by createPolicyPage() or createTokenPage(). ROOT is the branded vault root; anything sent as
 // JSON takes `.path`.
@@ -38,7 +38,7 @@ let ROOT = null;
 function fromSupervisor(req) {
   const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
   if (ip === SUPERVISOR_IP) return true;
-  return ALLOW_LOCAL && (ip === '127.0.0.1' || ip === '::1');
+  return TRUST_LOCAL && (ip === '127.0.0.1' || ip === '::1');
 }
 
 // policy_page.users. Empty = every HA user.
@@ -230,13 +230,14 @@ const listener = (req, res) => {
 
 // One page per process, over the vault of the MCP server. Returns the HTTP
 // server, not listening yet.
-function createPolicyPage({ vault, users = [] }) {
+function createPolicyPage({ vault, users = [], trustLocal = false }) {
   if (R) throw new Error('the policy page is already set up for this process');
   R = SP.createResolver(vault);
   // The page exists only in mode "ha-ingress": refusals name it.
   P.setEditorMode('ha-ingress');
   ROOT = R.root;
   PAGE_USERS = users.map(s => String(s).trim()).filter(Boolean);
+  TRUST_LOCAL = trustLocal === true;
   return http.createServer(listener);
 }
 

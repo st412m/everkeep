@@ -8,7 +8,6 @@ const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./helpers.js');
 
-process.env.ALLOW_LOCAL = 'true';
 const S = require('../src/server.js');
 const P = require('../src/policy.js');
 const SP = require('../src/safepath.js');
@@ -151,7 +150,7 @@ test('policy set argument errors', () => {
 // ---- the page ----
 
 test('page: writes through policy-write; subtitle shows everkeep and its version', async () => {
-  const page = require('../src/policy-page.js').createPolicyPage({ vault: V });
+  const page = require('../src/policy-page.js').createPolicyPage({ vault: V, trustLocal: true });
   await new Promise(r => page.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${page.address().port}`;
   try {

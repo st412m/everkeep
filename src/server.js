@@ -198,10 +198,6 @@ function joinLines(lines, eol) {
   return lines.join('\n') + (eol ? '\n' : '');
 }
 
-function stripBom(text) {
-  return text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
-}
-
 function clip(s, max) {
   s = String(s).replace(/\r$/, '');
   return s.length > max ? s.slice(0, max) + '…' : s;

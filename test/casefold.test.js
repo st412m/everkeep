@@ -271,8 +271,7 @@ test('documents: read under another case, grep skips one in .VAULT-TRASH, edit r
 test('policy page: the root trash under another case is not listed as a zone', { skip }, async () => {
   write('.vault-policy', '{"trash":".vault-trash"}\n');
   fs.mkdirSync(J('.VAULT-TRASH'), { recursive: true });
-  process.env.ALLOW_LOCAL = 'true';
-  const server = require('../src/policy-page.js').createPolicyPage({ vault: V });
+  const server = require('../src/policy-page.js').createPolicyPage({ vault: V, trustLocal: true });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   try {
     const tree = await (await fetch(`http://127.0.0.1:${server.address().port}/api/tree`)).json();
