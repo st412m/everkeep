@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.0 — 2026-12-13
+
+### Added
+- **OAuth sign-in** for connectors, off unless `oauth.public_url` (or `EVERKEEP_OAUTH_PUBLIC_URL`) names the public HTTPS address of `/mcp`. Everkeep is its own authorization server, with one owner and one scope: an app signs in once on Everkeep's sign-in page, where the owner enters the Everkeep token, and then uses access tokens valid for 1 hour and a refresh token that rotates and lasts 30 days from its last use. Discovery documents (protected resource, authorization server, OpenID configuration) are served, also under a path prefix; PKCE S256 is required. Apps with a client metadata document (claude.ai, Claude Code) are fetched with SSRF guards; other apps register themselves (at most 100 kept). `oauth.private_path: false` turns the secret path off; `oauth.cimd: false` (`EVERKEEP_OAUTH_CIMD`) makes every app register itself, for a server that cannot reach claude.ai. `everkeep oauth list` and `everkeep oauth revoke ID|--all` take effect at once on a running server; `everkeep token --new` ends every sign-in at the next start. The request header and the secret path keep working. See [docs/oauth.md](docs/oauth.md).
+- **Plain text that is not valid UTF-8** is read, searched and edited in `text_charset_fallback` (default `windows-1251`; any single-byte charset with all 256 bytes defined). Edits and overwrites are written back in that charset; a character it cannot store refuses the whole write. Answers name the charset. New files are always UTF-8. A file whose first 64 KiB are valid UTF-8 and whose rest is not is read as UTF-8 and not edited.
+- `max_scan_bytes` (default 1 GiB): `grep_files` searches text files up to this size; before, it skipped files over 20 MB.
+- Every answer of `/mcp` and of the OAuth paths with status 400 or higher writes one log line (method, status, reason, JSON-RPC method, `MCP-Protocol-Version`), whether `log_requests` is on or not; never the token, the path or the body.
+- `check-config` says who can open the token file, the state directory and the OAuth store.
+- `PRIVACY.md`, the privacy policy, linked from the README and the extension manifest.
+
+### Changed
+- Plain text is read line by line: `read_text_file` with `head`, `tail` or `offset`/`limit` keeps only the lines it returns, and `grep_files` streams each file. `max_text_bytes` caps whole-file reads, edits and range answers. `head` or `tail` below 1, or not a number, is an error.
+- `rev` is the SHA-256 of the file's bytes on disk. For valid UTF-8 text it is the same as before; a file that is not valid UTF-8 gets a new `rev` once.
+- Everkeep's own console output (the CLI, the start lines, the policy and path texts it shares with the tools) is ASCII: ` - ` in place of ` — `.
+- Documentation: claude.ai connects with the request header `Authorization: Bearer <token>` first, OAuth second, and the secret path for clients that cannot send headers; both Anthropic outbound ranges are named (`160.79.104.0/21`, `153.61.208.0/20`).
+
+### Removed
+- The `ALLOW_LOCAL` environment variable, a test switch that made the Home Assistant policy page trust user headers from any local process.
+
+### Fixed
+- **Data loss in text that is not valid UTF-8.** In 1.2.0 an edit or overwrite of such a file (windows-1251, for example) replaced every byte that is not valid UTF-8 with U+FFFD, and a change made outside Everkeep to such bytes left the file's `rev` unchanged, so an edit with the stale `rev` was applied.
+
+### Security
+- On Windows, where mode 0600 does nothing, the token file and the OAuth store get an access list for the current user and SYSTEM only, with inheritance off; so does the default state directory. A token written by 1.2.0 is restricted at the next start.
+
 ## 1.2.0 — 2026-11-23
 
 ### Added

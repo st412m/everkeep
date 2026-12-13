@@ -118,7 +118,7 @@ With `--host 0.0.0.0` (or another non-local address) it answers on the network, 
 The start line on stderr shows what is in force:
 
 ```text
-everkeep 1.2.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.1, allowed hosts notes.example.ts.net
+everkeep 1.3.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.1, allowed hosts notes.example.ts.net
 everkeep: policy page: the connector path with /policies in place of /mcp
 ```
 
@@ -153,7 +153,7 @@ EVERKEEP_VAULT=/home/me/notes everkeep check-config
 ```
 
 ```text
-everkeep 1.2.0
+everkeep 1.3.0
 config file: none (looked in /home/me/.config/everkeep/config.json)
 vault: /home/me/notes (env EVERKEEP_VAULT) - directory
 vault case: case-sensitive vault

@@ -45,7 +45,7 @@ The address must start with `https://` (`http://` only for `localhost`, `127.0.0
 With OAuth on, the start lines on stderr gain a line that names the address and the number of sign-ins:
 
 ```text
-everkeep 1.2.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.1
+everkeep 1.3.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.1
 everkeep: oauth: on, resource https://notes.example.com/mcp, issuer https://notes.example.com, sign-ins 0
 everkeep: policy page: the connector path with /policies in place of /mcp
 ```
