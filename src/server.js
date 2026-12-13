@@ -7,6 +7,7 @@
 const { execFile } = require('child_process');
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const crypto = require('crypto');
+const { isUtf8 } = require('buffer');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -50,13 +51,18 @@ function init(vault, { policyMode = 'off', docs = {} } = {}) {
   return R;
 }
 
-// Short content digest used as an optimistic lock for line-addressed edits.
+// rev: first 8 hex of sha256 over the file's bytes.
+function revOfBytes(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 8);
+}
+
+// rev of text that is written to disk as UTF-8.
 function revOf(text) {
-  return crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 8);
+  return revOfBytes(Buffer.from(text, 'utf8'));
 }
 
 function revOfFile(p) {
-  return revOf(fs.readFileSync(p.path, 'utf8'));
+  return revOfBytes(fs.readFileSync(p.path));
 }
 
 // ---------------------------------------------------------------------------
@@ -595,7 +601,7 @@ function grepRun(job) {
 
     const text = buf.toString('utf8');
     const { lines } = splitLines(stripBom(text));
-    const { block, stop } = grepBlock(`${file} · rev ${revOf(text)} · ${lines.length} lines`, lines, re, job, acc, n => String(n));
+    const { block, stop } = grepBlock(`${file} · rev ${revOfBytes(buf)} · ${lines.length} lines`, lines, re, job, acc, n => String(n));
     if (block) out.push(block);
     if (stop) { truncated = stop; break; }
   }
@@ -918,7 +924,8 @@ async function callTool(name, args) {
       if (kind.kind === 'refused') throw new Error(await refusalText(p, kind.refusal));
       if (kind.kind === 'document' || (kind.kind === 'textOnDisk' && extract))
         return [{ type: 'text', text: readDocument(p, await documentOrRefusal(p), args) }];
-      let text = fs.readFileSync(p.path, 'utf8');
+      const raw = fs.readFileSync(p.path);
+      let text = raw.toString('utf8');
       // offset/limit is the only branch that changes the response shape.
       if (args.offset !== undefined || args.limit !== undefined) {
         const { lines } = splitLines(stripBom(text));
@@ -928,7 +935,7 @@ async function callTool(name, args) {
         const limit = args.limit === undefined ? lines.length : toInt(args.limit, 'limit');
         if (limit < 1) throw new Error('limit must be >= 1');
         const end = Math.min(lines.length, start + limit - 1);
-        const head = `${p.path} · rev ${revOf(text)} · lines ${start}-${end} of ${lines.length}`;
+        const head = `${p.path} · rev ${revOfBytes(raw)} · lines ${start}-${end} of ${lines.length}`;
         return [{ type: 'text', text: `${head}\n${lines.slice(start - 1, end).join('\n')}` }];
       }
       // head/tail slice the same line array as everything else: splitLines()
@@ -1079,8 +1086,11 @@ async function callTool(name, args) {
       // The policy is checked for a dry run too.
       const zone = guardWrite(p, memo, 'edited');
       await assertNotDocument(p);
-      let text = fs.readFileSync(p.path, 'utf8');
-      const rev0 = revOf(text);
+      const raw = fs.readFileSync(p.path);
+      const rev0 = revOfBytes(raw);
+      if (!isUtf8(raw))
+        throw new Error(`Refused - ${p.path} is not valid UTF-8 text. edit_file rewrites the whole file as UTF-8 and would destroy its other bytes. Nothing was written.`);
+      let text = raw.toString('utf8');
       guardOverwrite(p, zone, args.rev, 'edited');
 
       const byLine = edits.some(e => e && (e.startLine !== undefined || e.endLine !== undefined));
@@ -1352,7 +1362,7 @@ async function callTool(name, args) {
           if (!buf.subarray(0, 4096).includes(0)) {
             const text = buf.toString('utf8');
             info.lines = splitLines(stripBom(text)).lines.length;
-            info.rev = revOf(text);
+            info.rev = revOfBytes(buf);
           }
         } catch {}
       }
