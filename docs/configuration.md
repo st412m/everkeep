@@ -40,7 +40,7 @@ The config file is the one named by `EVERKEEP_CONFIG` (it must exist), else `~/.
 | `log_requests` | | `false` | One log line per HTTP request, see [Request log](#request-log). |
 | `max_doc_bytes` | | `52428800` (50 MB) | Larger documents are refused, not read. |
 | `max_text_bytes` | | `20971520` (20 MB) | Text extracted from one document, at most. It also sets the largest HTTP request: twice this value plus 1 MiB (41 MiB by default); a larger one is refused with 413. It also caps plain text held at once: a whole read_text_file, each file of read_multiple_files, edit_file, and the answer of a range read. |
-| `max_scan_bytes` | | `1073741824` (1 GiB) | The largest plain-text file read in chunks: a range (offset/limit), head, tail, and lines and rev in get_file_info. Larger files are refused. |
+| `max_scan_bytes` | | `1073741824` (1 GiB) | The largest plain-text file read in chunks: grep_files, a range (offset/limit), head, tail, and lines and rev in get_file_info. Larger files are refused; grep_files skips them and counts them as over-size. |
 | `text_charset_fallback` | | `"windows-1251"` | Charset for plain text that is not valid UTF-8: such a file is read in it and edits are written back in it; a character it cannot store refuses the edit. Single-byte charsets with all 256 bytes defined (windows-1251, koi8-r, windows-1252, …). New files are always UTF-8. |
 | `extract_timeout_s` | | `60` | Time one document may take to extract. |
 | `cache_max_mb` | | `512` | Size of the document cache; the least recently used entries go first. |

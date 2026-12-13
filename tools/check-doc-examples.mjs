@@ -413,7 +413,7 @@ for (const d of DOC_FILES) {
 }
 
 // server.js templates that the documentation quotes must exist.
-for (const needle of ['· rev ${revOfBytes(buf)} · ${lines.length} lines',
+for (const needle of ['· rev ${scan.rev} · ${scan.lines} lines',
                       '· rev ${scan.rev} · lines ${start}-${end} of ${scan.lines}',
                       'match(es) in ${r.files} file(s) · scanned',
                       ': ${p.path} · rev ${revOfBytes(bytes)}',

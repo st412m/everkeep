@@ -87,6 +87,6 @@ Line numbers count the same way everywhere: `grep_files`, `read_text_file` (`hea
 - Long lines are clipped around the match, not from the start; `max_line_length` defaults to 200 characters.
 - The answer is capped at `max_results` (default 50) and at about 60 KB. When either cap is hit, the reply ends with a `⚠ TRUNCATED` line and the list is incomplete.
 - `include` and `exclude` are globs matched against the file name, with comma-separated alternatives: `include="*.md,*.yaml"`. Only `*` and `?` are special.
-- Skipped: symlinks, binary files (a NUL byte in the first 4 KB) that are not documents, files over 20 MB, `.git`, `node_modules`, `.svn`, `.hg`, and trash directories. The footer counts skipped binary and over-size files.
+- Skipped: symlinks, binary files (a NUL byte in the first 4 KB) that are not documents, files over max_scan_bytes (1 GiB by default), `.git`, `node_modules`, `.svn`, `.hg`, and trash directories. The footer counts skipped binary and over-size files.
 - Documents (PDF, Word, spreadsheets…) are searched in their extracted text after the text files; their matches are `L<number> (<place>): <text>` and carry no `rev`, because documents are not edited. `documents: false` skips them. See [documents.md](documents.md#searching-documents).
 - A regex that does not finish in 10 seconds is killed, typically one with nested quantifiers like `(a+)+`. Simplify the pattern or narrow `path` and `include`.

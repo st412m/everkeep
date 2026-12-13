@@ -422,7 +422,6 @@ function dirTree(p, memo, policy, level, hidden) {
 // ---------------------------------------------------------------------------
 
 let GREP_TIMEOUT_MS = 10000;        // hard wall-clock cap, then the worker is terminated
-const GREP_MAX_FILE = 20 * 1024 * 1024;
 const GREP_MAX_BYTES = 60000;       // ceiling on the rendered answer itself
 const GREP_SKIP_DIRS = new Set(['.git', 'node_modules', '.svn', '.hg']);
 
@@ -485,46 +484,80 @@ function sectionLabel(sections, n) {
   }
 }
 
-// Matches of one file as a block: header, then numbered lines (match ±
-// context, overlaps merged). Adds to the shared counters in `acc`; returns the
-// block and the reason to stop, if a cap was reached.
-function grepBlock(head, lines, re, job, acc, numberOf) {
-  const hits = [];
-  for (let i = 0; i < lines.length; i++) {
-    const m = re.exec(lines[i]);
-    if (m) hits.push({ n: i + 1, at: m.index });
+// Lines one grep block prints, in order: hits and their context. Stops keeping
+// lines once the caps left for this file are used up (render stops there).
+class GrepCollector {
+  constructor(re, job, acc, numberOf) {
+    Object.assign(this, { re, job, numberOf });
+    this.hitsLeft = job.maxResults - acc.matches;
+    this.bytesLeft = job.maxBytes - acc.bytes;
+    this.entries = [];   // { n, isHit, rendered }
+    this.ring = [];      // up to job.context lines not kept yet: { n, line }
+    this.after = 0;      // context lines still to keep after the last hit
+    this.last = 0;       // number of the last kept line
+    this.used = 0;       // bytes the kept entries add when rendered
+    this.hits = 0;
+    this.full = false;
   }
-  if (!hits.length) return { block: null, stop: null };
 
-  // Assemble the printable window set (match ± context), merging overlaps.
-  const want = new Map();
-  for (const h of hits) {
-    const from = Math.max(1, h.n - job.context);
-    const to = Math.min(lines.length, h.n + job.context);
-    for (let n = from; n <= to; n++) if (!want.has(n)) want.set(n, false);
-    want.set(h.n, true);
+  feed(line, n) {
+    if (this.full) return;
+    const m = this.re.exec(line);
+    if (m) {
+      for (const r of this.ring) if (r.n > this.last) this.keep(r.n, r.line, false, 0);
+      this.ring = [];
+      this.keep(n, line, true, m.index);
+      this.hits++;
+      if (this.hits >= this.hitsLeft) this.full = true;
+      this.after = this.job.context;
+    } else if (this.after > 0) {
+      this.after--;
+      this.keep(n, line, false, 0);
+    } else if (this.job.context > 0) {
+      this.ring.push({ n, line });
+      if (this.ring.length > this.job.context) this.ring.shift();
+    }
   }
-  const nums = [...want.keys()].sort((a, b) => a - b);
 
+  keep(n, line, isHit, at) {
+    if (this.full) return;
+    const raw = line.replace(/\r$/, '');
+    const rendered = `  ${this.numberOf(n)}${isHit ? ':' : '-'} ${clipAround(raw, at, raw.length, this.job.maxLineLength)}`;
+    if (this.last && n > this.last + 1) this.used += 5;
+    this.entries.push({ n, isHit, rendered });
+    this.used += rendered.length + 1;
+    this.last = n;
+    if (this.used > this.bytesLeft) this.full = true;
+  }
+}
+
+// One block: header, then the collected lines with `--` between gaps. Adds to
+// the shared counters in `acc`; returns the block and the reason to stop.
+// hadHit: the file has a match, even if the caps stopped before it was kept.
+function renderBlock(head, entries, job, acc, hadHit) {
+  if (!hadHit) return { block: null, stop: null };
   const block = [head];
   acc.bytes += head.length + 2;
   let prev = null, stop = null;
-  for (const n of nums) {
-    if (prev !== null && n > prev + 1) { block.push('  --'); acc.bytes += 5; }
-    const isHit = want.get(n);
-    const raw = lines[n - 1].replace(/\r$/, '');
-    const at = isHit ? (hits.find(h => h.n === n) || { at: 0 }).at : 0;
-    const rendered = `  ${numberOf(n)}${isHit ? ':' : '-'} ${clipAround(raw, at, raw.length, job.maxLineLength)}`;
-    block.push(rendered);
-    acc.bytes += rendered.length + 1;
-    prev = n;
-    if (isHit) acc.matches++;
+  for (const e of entries) {
+    if (prev !== null && e.n > prev + 1) { block.push('  --'); acc.bytes += 5; }
+    block.push(e.rendered);
+    acc.bytes += e.rendered.length + 1;
+    prev = e.n;
+    if (e.isHit) acc.matches++;
     // Both caps are checked per rendered line, not per file: one file can hold
     // thousands of matching lines.
-    if (isHit && acc.matches >= job.maxResults) { stop = `max_results=${job.maxResults} reached`; break; }
+    if (e.isHit && acc.matches >= job.maxResults) { stop = `max_results=${job.maxResults} reached`; break; }
     if (acc.bytes > job.maxBytes) { stop = `response byte cap (${GREP_MAX_BYTES} B) reached`; break; }
   }
   return { block: block.join('\n'), stop };
+}
+
+// Matches of one file given as a line array (documents).
+function grepBlock(head, lines, re, job, acc, numberOf) {
+  const c = new GrepCollector(re, job, acc, numberOf);
+  for (let i = 0; i < lines.length; i++) c.feed(lines[i], i + 1);
+  return renderBlock(head, c.entries, job, acc, c.hits > 0);
 }
 
 // Documents already extracted into the cache, searched in their text
@@ -614,25 +647,22 @@ function grepRun(job) {
   for (const file of files) {
     let size;
     try { size = fs.statSync(file).size; } catch { continue; }
+    const head = readHead(file);
+    if (!head) continue;
     // Documents go back to the main process, which extracts them (cache) and
     // hands them to a second worker.
-    if (job.docs) {
-      const head = readHead(file);
-      if (head && documentHead(head)) {
-        try { docs.push({ file, real: fs.realpathSync(file) }); } catch {}
-        continue;
-      }
+    if (job.docs && documentHead(head)) {
+      try { docs.push({ file, real: fs.realpathSync(file) }); } catch {}
+      continue;
     }
-    if (size > GREP_MAX_FILE) { skippedBig++; continue; }
-    let buf;
-    try { buf = fs.readFileSync(file); } catch { continue; }
-    if (buf.subarray(0, 4096).includes(0)) { skippedBinary++; continue; }
+    if (size > MAX_SCAN_BYTES) { skippedBig++; continue; }
+    if (head.includes(0)) { skippedBinary++; continue; }
+    const c = new GrepCollector(re, job, acc, n => String(n));
+    let scan;
+    try { scan = TS.scanFileSync(file, { codec: TEXT_CODEC, stripBom: true }, (line, n) => { c.feed(line, n); }); }
+    catch { continue; }
     scanned++; scannedBytes += size;
-
-    const t = CS.textOf(buf, TEXT_CODEC);
-    const text = t.text;
-    const { lines } = splitLines(stripBom(text));
-    const { block, stop } = grepBlock(`${file} · rev ${revOfBytes(buf)} · ${lines.length} lines${CS.charsetNote(t)}`, lines, re, job, acc, n => String(n));
+    const { block, stop } = renderBlock(`${file} · rev ${scan.rev} · ${scan.lines} lines${CS.charsetNote(scan)}`, c.entries, job, acc, c.hits > 0);
     if (block) out.push(block);
     if (stop) { truncated = stop; break; }
   }
@@ -652,7 +682,7 @@ function grepSpawn(job, timeoutMs = GREP_TIMEOUT_MS) {
       // stdout/stderr: true — the worker's output is not piped into the
       // process's own stdout, which carries the protocol in stdio mode.
       worker = new Worker(__filename, {
-        workerData: { grepWorker: true, vault: ALLOWED_DIR, textCharsetFallback: TEXT_CODEC.name },
+        workerData: { grepWorker: true, vault: ALLOWED_DIR, textCharsetFallback: TEXT_CODEC.name, maxScanBytes: MAX_SCAN_BYTES },
         stdout: true, stderr: true,
       });
     } catch (e) { reject(e); return; }
@@ -974,7 +1004,7 @@ async function callTool(name, args) {
         const scan = await TS.scanFile(p.path, { codec: TEXT_CODEC, stripBom: true }, (line, n) => {
           if (n < start || n > last) return true;
           kept.push(line);
-          held += line.length + 1;
+          held += Buffer.byteLength(line) + 1;
           if (held > maxText) { over = true; return false; }
           return true;
         });
@@ -993,7 +1023,7 @@ async function callTool(name, args) {
         let held = 0, over = false;
         await TS.scanFile(p.path, { codec: TEXT_CODEC, stripBom: false }, line => {
           kept.push(line);
-          held += line.length + 1;
+          held += Buffer.byteLength(line) + 1;
           if (held > maxText) { over = true; return false; }
           return kept.length < n;
         });
@@ -1007,10 +1037,10 @@ async function callTool(name, args) {
         // A ring of the last n lines; lines dropped to stay under the text
         // limit are remembered by number (the last one in `dropped`).
         let ring = [], first = 0, held = 0, dropped = 0;
-        const evict = () => { held -= ring[first].length + 1; ring[first++] = undefined; };
+        const evict = () => { held -= Buffer.byteLength(ring[first]) + 1; ring[first++] = undefined; };
         const scan = await TS.scanFile(p.path, { codec: TEXT_CODEC, stripBom: false }, (line, k) => {
           ring.push(line);
-          held += line.length + 1;
+          held += Buffer.byteLength(line) + 1;
           if (ring.length - first > n) evict();
           while (held > maxText && ring.length > first) { evict(); dropped = k - (ring.length - first); }
           if (first > 1024 && first * 2 > ring.length) { ring = ring.slice(first); first = 0; }
@@ -1622,7 +1652,7 @@ async function handleMcpRequest(body) {
 
 if (GREP_WORKER) {
   // Worker thread: do one grep job and answer; grepSpawn() terminates it.
-  init(workerData.vault, { textCharsetFallback: workerData.textCharsetFallback });
+  init(workerData.vault, { textCharsetFallback: workerData.textCharsetFallback, maxScanBytes: workerData.maxScanBytes });
   parentPort.on('message', job => {
     let out;
     try { out = grepRun(job); }

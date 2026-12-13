@@ -102,3 +102,13 @@ test('edit_file on a file over max_text_bytes is refused and the file stays', as
   assert.match(r.text, /over max_text_bytes \(1000\); edit_file holds the whole file/);
   assert.deepEqual(fs.readFileSync(f), BIG);
 });
+
+test('the text cap counts UTF-8 bytes, not characters', async () => {
+  // 30 lines of 20 Cyrillic letters: 41 bytes but 21 characters per line.
+  const f = put('cyr.txt', Array.from({ length: 30 }, () => 'ж'.repeat(20)).join('\n') + '\n');
+  const r = await call('read_text_file', { path: f, offset: 1, limit: 30 });
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /over max_text_bytes \(1000\) together/);
+  const ok = await call('read_text_file', { path: f, offset: 1, limit: 20 });
+  assert.equal(ok.isError, false, ok.text);
+});
