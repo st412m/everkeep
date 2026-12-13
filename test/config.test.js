@@ -71,7 +71,7 @@ test('defaults', () => {
   const r = C.loadConfig({ env: {}, cwd: s.cwd, homedir: s.home });
   assert.deepEqual(r.settings, {
     vault: null, port: 3100, host: '127.0.0.1', log_requests: false,
-    max_doc_bytes: 52428800, max_text_bytes: 20971520, extract_timeout_s: 60, cache_max_mb: 512,
+    max_doc_bytes: 52428800, max_text_bytes: 20971520, max_scan_bytes: 1073741824, extract_timeout_s: 60, cache_max_mb: 512,
     text_charset_fallback: 'windows-1251',
     policy_page: { mode: 'token' }, allowed_hosts: [],
     state_dir: path.join(s.home, '.local', 'state', 'everkeep'),
@@ -209,5 +209,5 @@ test('everkeep.example.json is a valid config with every key but state_dir at it
   const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'everkeep.example.json'), 'utf8'));
   assert.doesNotThrow(() => C.parseConfig(raw, 'everkeep.example.json'));
   for (const [k, v] of Object.entries(C.DEFAULTS)) assert.deepEqual(raw[k], v, k);
-  assert.deepEqual(Object.keys(raw).sort(), ['$comment', 'allowed_hosts', 'cache_max_mb', 'extract_timeout_s', 'host', 'log_requests', 'max_doc_bytes', 'max_text_bytes', 'policy_page', 'port', 'text_charset_fallback', 'vault']);
+  assert.deepEqual(Object.keys(raw).sort(), ['$comment', 'allowed_hosts', 'cache_max_mb', 'extract_timeout_s', 'host', 'log_requests', 'max_doc_bytes', 'max_scan_bytes', 'max_text_bytes', 'policy_page', 'port', 'text_charset_fallback', 'vault']);
 });

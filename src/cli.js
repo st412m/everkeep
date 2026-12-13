@@ -93,7 +93,7 @@ async function serveCommand(rest) {
 
   const S = require('./server');
   const H = require('./http');
-  const R = S.init(vault, { policyMode: s.policy_page.mode, docs: docsOf(s), textCharsetFallback: s.text_charset_fallback });
+  const R = S.init(vault, { policyMode: s.policy_page.mode, docs: docsOf(s), textCharsetFallback: s.text_charset_fallback, maxScanBytes: s.max_scan_bytes });
   warnMissingVault(vault);
 
   const tokenPage = s.policy_page.mode === 'token';
@@ -228,7 +228,7 @@ async function stdioCommand(args) {
   // No page on stdio: refusals name `everkeep policy`, or the extension
   // settings under Claude Desktop.
   const mode = loaded.settings.policy_page.mode;
-  const R = S.init(vault, { policyMode: extension ? 'extension' : mode === 'token' ? 'off' : mode, docs: docsOf(loaded.settings), textCharsetFallback: loaded.settings.text_charset_fallback });
+  const R = S.init(vault, { policyMode: extension ? 'extension' : mode === 'token' ? 'off' : mode, docs: docsOf(loaded.settings), textCharsetFallback: loaded.settings.text_charset_fallback, maxScanBytes: loaded.settings.max_scan_bytes });
   warnMissingVault(vault);
   require('./retention').start(R.root);
   const { serveStdio } = require('./stdio');
@@ -329,6 +329,7 @@ async function checkConfigCommand(rest) {
   else out.push(`policy page: ${s.policy_page.mode}${s.policy_page.mode === 'ha-ingress' ? ` on port ${s.policy_page.port}, users: ${s.policy_page.users.length ? s.policy_page.users.join(', ') : '(every user)'}` : ''}`);
   out.push(`limits: max_doc_bytes ${s.max_doc_bytes}, max_text_bytes ${s.max_text_bytes}, extract_timeout_s ${s.extract_timeout_s}, cache_max_mb ${s.cache_max_mb}`);
   out.push(`text_charset_fallback: ${s.text_charset_fallback}`);
+  out.push(`max_scan_bytes: ${s.max_scan_bytes}`);
 
   const T = require('./token');
   try {

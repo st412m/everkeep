@@ -15,6 +15,7 @@ const SQLITE = require('./sqlite');
 const SP = require('./safepath');
 const DOCS = require('./documents');
 const CS = require('./charset');
+const TS = require('./textscan');
 const { VERSION } = require('./version');
 
 // grep_files runs this file in a worker thread (workerData.grepWorker): a
@@ -40,14 +41,18 @@ let parentDir = null;
 // Charset for plain text that is not valid UTF-8.
 let TEXT_CODEC = CS.singleByteCodec(CS.DEFAULT_FALLBACK);
 
+// The largest plain-text file read in chunks.
+let MAX_SCAN_BYTES = 1024 * 1024 * 1024;
+
 // Returns the resolver; its `root` is the branded vault root. policyMode is
 // policy_page.mode: refusals name the policy editor of that mode. docs: the
 // document settings for documents.js (stateDir for the cache, limits).
-function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback } = {}) {
+function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback, maxScanBytes } = {}) {
   if (R) throw new Error('the vault is already set for this process');
   P.setEditorMode(policyMode);
   DOCS.init(docs);
   if (textCharsetFallback) TEXT_CODEC = CS.singleByteCodec(textCharsetFallback);
+  if (maxScanBytes) MAX_SCAN_BYTES = maxScanBytes;
   ALLOWED_DIR = path.resolve(vault);
   R = SP.createResolver(ALLOWED_DIR);
   resolveSafe = R.resolveSafe;
@@ -61,7 +66,23 @@ function revOfBytes(buf) {
 }
 
 function revOfFile(p) {
-  return revOfBytes(fs.readFileSync(p.path));
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(p.path, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(TS.CHUNK);
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, TS.CHUNK, null)) > 0) hash.update(buf.subarray(0, n));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex').slice(0, 8);
+}
+
+// Refuses a whole read of a plain-text file over max_text_bytes.
+function assertWholeRead(p, size = fs.statSync(p.path).size) {
+  const max = DOCS.limits().maxTextBytes;
+  if (size > max)
+    throw new Error(`Refused - ${p.path} is ${size} bytes, over max_text_bytes (${max}) for a whole read. Read a range with offset/limit, head or tail, or search it with grep_files.`);
 }
 
 // Bytes of text read as t; a character the fallback charset lacks refuses the write.
@@ -934,26 +955,72 @@ async function callTool(name, args) {
       if (kind.kind === 'refused') throw new Error(await refusalText(p, kind.refusal));
       if (kind.kind === 'document' || (kind.kind === 'textOnDisk' && extract))
         return [{ type: 'text', text: readDocument(p, await documentOrRefusal(p), args) }];
-      const raw = fs.readFileSync(p.path);
-      const t = CS.textOf(raw, TEXT_CODEC);
-      let text = t.text;
+      const size = fs.statSync(p.path).size;
+      const maxText = DOCS.limits().maxTextBytes;
+      const assertScan = () => {
+        if (size > MAX_SCAN_BYTES) throw new Error(`Refused - ${p.path} is ${size} bytes, over max_scan_bytes (${MAX_SCAN_BYTES}).`);
+      };
+      const overText = () => new Error(`Refused - the requested lines of ${p.path} are over max_text_bytes (${maxText}) together. Ask for fewer lines with limit, head or tail.`);
       // offset/limit is the only branch that changes the response shape.
       if (args.offset !== undefined || args.limit !== undefined) {
-        const { lines } = splitLines(stripBom(text));
+        assertScan();
         const start = args.offset === undefined ? 1 : toInt(args.offset, 'offset');
         if (start < 1) throw new Error('offset is 1-based, must be >= 1');
-        if (start > lines.length) throw new Error(`offset ${start} is past the end of the file (${lines.length} lines)`);
-        const limit = args.limit === undefined ? lines.length : toInt(args.limit, 'limit');
+        const limit = args.limit === undefined ? Infinity : toInt(args.limit, 'limit');
         if (limit < 1) throw new Error('limit must be >= 1');
-        const end = Math.min(lines.length, start + limit - 1);
-        const head = `${p.path} · rev ${revOfBytes(raw)} · lines ${start}-${end} of ${lines.length}${CS.charsetNote(t)}`;
-        return [{ type: 'text', text: `${head}\n${lines.slice(start - 1, end).join('\n')}` }];
+        const last = start + limit - 1;
+        const kept = [];
+        let held = 0, over = false;
+        const scan = await TS.scanFile(p.path, { codec: TEXT_CODEC, stripBom: true }, (line, n) => {
+          if (n < start || n > last) return true;
+          kept.push(line);
+          held += line.length + 1;
+          if (held > maxText) { over = true; return false; }
+          return true;
+        });
+        if (over) throw overText();
+        if (start > scan.lines) throw new Error(`offset ${start} is past the end of the file (${scan.lines} lines)`);
+        const end = Math.min(scan.lines, start + limit - 1);
+        const head = `${p.path} · rev ${scan.rev} · lines ${start}-${end} of ${scan.lines}${CS.charsetNote(scan)}`;
+        return [{ type: 'text', text: `${head}\n${kept.join('\n')}` }];
       }
-      // head/tail slice the same line array as everything else: splitLines()
-      // drops the empty element a trailing newline would leave at the end.
-      if (args.head) text = splitLines(text).lines.slice(0, args.head).join('\n');
-      else if (args.tail) text = splitLines(text).lines.slice(-args.tail).join('\n');
-      return [{ type: 'text', text }];
+      // head/tail: lines as splitLines() gives them, BOM kept.
+      if (args.head) {
+        assertScan();
+        const n = toInt(args.head, 'head');
+        if (n < 1) throw new Error('head must be >= 1');
+        const kept = [];
+        let held = 0, over = false;
+        await TS.scanFile(p.path, { codec: TEXT_CODEC, stripBom: false }, line => {
+          kept.push(line);
+          held += line.length + 1;
+          if (held > maxText) { over = true; return false; }
+          return kept.length < n;
+        });
+        if (over) throw overText();
+        return [{ type: 'text', text: kept.join('\n') }];
+      }
+      if (args.tail) {
+        assertScan();
+        const n = toInt(args.tail, 'tail');
+        if (n < 1) throw new Error('tail must be >= 1');
+        // A ring of the last n lines; lines dropped to stay under the text
+        // limit are remembered by number (the last one in `dropped`).
+        let ring = [], first = 0, held = 0, dropped = 0;
+        const evict = () => { held -= ring[first].length + 1; ring[first++] = undefined; };
+        const scan = await TS.scanFile(p.path, { codec: TEXT_CODEC, stripBom: false }, (line, k) => {
+          ring.push(line);
+          held += line.length + 1;
+          if (ring.length - first > n) evict();
+          while (held > maxText && ring.length > first) { evict(); dropped = k - (ring.length - first); }
+          if (first > 1024 && first * 2 > ring.length) { ring = ring.slice(first); first = 0; }
+          return true;
+        });
+        if (dropped >= Math.max(1, scan.lines - n + 1)) throw overText();
+        return [{ type: 'text', text: ring.slice(first).join('\n') }];
+      }
+      assertWholeRead(p, size);
+      return [{ type: 'text', text: CS.textOf(fs.readFileSync(p.path), TEXT_CODEC).text }];
     }
 
     case 'grep_files': {
@@ -1071,6 +1138,7 @@ async function callTool(name, args) {
             results.push(`=== ${fp} ===\n${docText(p, r, 1, b, { cutHint: cut ? 'read_text_file offset/limit' : null })}`);
             continue;
           }
+          assertWholeRead(p);
           const t = CS.textOf(fs.readFileSync(p.path), TEXT_CODEC);
           results.push(`=== ${fp}${t.fallback ? ` (${t.charset}, not valid UTF-8)` : ''} ===\n${t.text}`);
         }
@@ -1087,7 +1155,20 @@ async function callTool(name, args) {
       // Both destinations are checked paths: p from resolveSafe, its directory
       // from parentDir.
       fs.mkdirSync(parentDir(p).path, { recursive: true });
-      const prev = existed ? CS.textOf(fs.readFileSync(p.path), TEXT_CODEC) : null;
+      // The charset of the existing file, from its head.
+      let prev = null;
+      if (existed) {
+        const fd = fs.openSync(p.path, 'r');
+        try {
+          const size = fs.fstatSync(fd).size;
+          const head = Buffer.alloc(Math.min(size, CS.CHARSET_HEAD + 3));
+          let got = 0, n;
+          while (got < head.length && (n = fs.readSync(fd, head, got, head.length - got, null)) > 0) got += n;
+          prev = CS.pickCharset(head.subarray(0, got), size <= CS.CHARSET_HEAD, TEXT_CODEC);
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
       const bytes = prev && prev.fallback ? bytesOrRefuse(p, args.content, prev) : Buffer.from(args.content, 'utf8');
       fs.writeFileSync(p.path, bytes);
       return [{ type: 'text', text: `${existed ? 'Overwritten' : 'Written'}: ${p.path} · rev ${revOfBytes(bytes)}${prev ? CS.charsetNote(prev) : ''}` }];
@@ -1100,11 +1181,17 @@ async function callTool(name, args) {
       // The policy is checked for a dry run too.
       const zone = guardWrite(p, memo, 'edited');
       await assertNotDocument(p);
+      const size = fs.statSync(p.path).size;
+      const maxText = DOCS.limits().maxTextBytes;
+      if (size > maxText)
+        throw new Error(`Refused - ${p.path} is ${size} bytes, over max_text_bytes (${maxText}); edit_file holds the whole file. Nothing was written.`);
       const raw = fs.readFileSync(p.path);
       const rev0 = revOfBytes(raw);
       const t = CS.textOf(raw, TEXT_CODEC);
       if (t.binary)
         throw new Error(`Refused - ${p.path} is not valid UTF-8 and looks binary (a NUL byte near the start). edit_file edits text only. Nothing was written.`);
+      if (t.mixed)
+        throw new Error(`Refused - ${p.path} starts as UTF-8 but has bytes that are not valid UTF-8 further on; edit_file would destroy them. Nothing was written.`);
       let text = t.text;
       guardOverwrite(p, zone, args.rev, 'edited');
 
@@ -1372,15 +1459,23 @@ async function callTool(name, args) {
         const label = await DOCS.formatLabel(p);
         if (label) info.format = label;
       }
-      // lines/rev only for text files up to GREP_MAX_FILE.
-      if (s.isFile() && s.size <= GREP_MAX_FILE) {
+      // lines/rev only for text files up to max_scan_bytes.
+      if (s.isFile() && s.size <= MAX_SCAN_BYTES) {
         try {
-          const buf = fs.readFileSync(p.path);
-          if (!buf.subarray(0, 4096).includes(0)) {
-            const t = CS.textOf(buf, TEXT_CODEC);
-            info.lines = splitLines(stripBom(t.text)).lines.length;
-            info.rev = revOfBytes(buf);
-            if (t.fallback) info.charset = t.charset;
+          const probe = Buffer.alloc(Math.min(s.size, CS.BINARY_PROBE));
+          const fd = fs.openSync(p.path, 'r');
+          let got = 0;
+          try {
+            let n;
+            while (got < probe.length && (n = fs.readSync(fd, probe, got, probe.length - got, null)) > 0) got += n;
+          } finally {
+            fs.closeSync(fd);
+          }
+          if (!probe.subarray(0, got).includes(0)) {
+            const scan = await TS.scanFile(p.path, { codec: TEXT_CODEC, stripBom: true }, () => {});
+            info.lines = scan.lines;
+            info.rev = scan.rev;
+            if (scan.fallback) info.charset = scan.charset;
           }
         } catch {}
       }

@@ -158,7 +158,7 @@ Policy: none — unrestricted (no .vault-policy marker above this directory).
 
 ### `get_file_info`
 
-`path`. JSON with `path`, `size`, `isFile`, `isDirectory`, `created`, `modified`; for a file also `format` (the detected type, such as `"Word document (.docx)"` or `"plain text"`), and for text files up to 20 MB `lines` and `rev`.
+`path`. JSON with `path`, `size`, `isFile`, `isDirectory`, `created`, `modified`; for a file also `format` (the detected type, such as `"Word document (.docx)"` or `"plain text"`), and for text files up to max_scan_bytes (1 GiB by default) `lines` and `rev`.
 
 ### `list_allowed_directories`
 

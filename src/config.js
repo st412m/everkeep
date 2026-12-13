@@ -21,6 +21,7 @@ const DEFAULTS = {
   log_requests: false,
   max_doc_bytes: 50 * MB,
   max_text_bytes: 20 * MB,
+  max_scan_bytes: 1024 * MB,
   extract_timeout_s: 60,
   cache_max_mb: 512,
   text_charset_fallback: CS.DEFAULT_FALLBACK,
@@ -31,7 +32,7 @@ const DEFAULTS = {
 const PAGE_DEFAULTS = { port: 3101, users: [] };
 
 const KEYS = new Set(['$comment', 'vault', 'port', 'host', 'log_requests', 'max_doc_bytes', 'max_text_bytes',
-  'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir']);
+  'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir']);
 
 class ConfigError extends Error {
   constructor(message) {
@@ -84,7 +85,7 @@ function parseConfig(raw, file) {
   if (raw.port !== undefined && !isPort(raw.port)) problems.push('"port" must be an integer 0-65535');
   if (raw.host !== undefined && (typeof raw.host !== 'string' || !raw.host)) problems.push('"host" must be a non-empty string');
   if (raw.log_requests !== undefined && typeof raw.log_requests !== 'boolean') problems.push('"log_requests" must be true or false');
-  for (const k of ['max_doc_bytes', 'max_text_bytes', 'extract_timeout_s', 'cache_max_mb']) {
+  for (const k of ['max_doc_bytes', 'max_text_bytes', 'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb']) {
     if (raw[k] !== undefined && !isPositiveInt(raw[k])) problems.push(`"${k}" must be a positive integer`);
   }
   if (raw.text_charset_fallback !== undefined) {
@@ -179,7 +180,7 @@ function loadConfig({ env = process.env, cwd = process.cwd(), homedir = os.homed
     [null, 'none']);
   pick('port', [flags.port, 'flag --port'], [file.port, fileSrc], [DEFAULTS.port, 'default']);
   pick('host', [flags.host, 'flag --host'], [file.host, fileSrc], [DEFAULTS.host, 'default']);
-  for (const k of ['log_requests', 'max_doc_bytes', 'max_text_bytes', 'extract_timeout_s', 'cache_max_mb'])
+  for (const k of ['log_requests', 'max_doc_bytes', 'max_text_bytes', 'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb'])
     pick(k, [file[k], fileSrc], [DEFAULTS[k], 'default']);
   pick('text_charset_fallback', [file.text_charset_fallback, fileSrc], [DEFAULTS.text_charset_fallback, 'default']);
   pick('policy_page', [file.policy_page, fileSrc], [DEFAULTS.policy_page, 'default']);

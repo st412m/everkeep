@@ -44,11 +44,29 @@ function singleByteCodec(name) {
   };
 }
 
-// Text of buf: UTF-8 when valid or binary, else the fallback charset.
+const CHARSET_HEAD = 64 * 1024;
+const BINARY_PROBE = 4096;
+
+// Charset of a text from its head: a UTF-8 BOM or valid UTF-8 in the first
+// CHARSET_HEAD bytes is UTF-8; else a NUL in the first BINARY_PROBE bytes is
+// binary; else the fallback codec. `whole`: head is the whole text.
+function pickCharset(head, whole, codec) {
+  if (head.length >= 3 && head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf)
+    return { charset: 'utf-8', fallback: false, binary: false };
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(head.subarray(0, CHARSET_HEAD), { stream: !whole });
+    return { charset: 'utf-8', fallback: false, binary: false };
+  } catch {}
+  if (head.subarray(0, BINARY_PROBE).includes(0)) return { charset: 'utf-8', fallback: false, binary: true };
+  return { charset: codec.name, fallback: true, binary: false };
+}
+
+// Text of buf; `mixed`: read as UTF-8 but not valid UTF-8 past the head.
 function textOf(buf, codec) {
-  if (isUtf8(buf)) return { text: buf.toString('utf8'), charset: 'utf-8', fallback: false, binary: false };
-  if (buf.subarray(0, 4096).includes(0)) return { text: buf.toString('utf8'), charset: 'utf-8', fallback: false, binary: true };
-  return { text: codec.decode(buf), charset: codec.name, fallback: true, binary: false };
+  const c = pickCharset(buf, buf.length <= CHARSET_HEAD, codec);
+  const text = c.fallback ? codec.decode(buf) : buf.toString('utf8');
+  const mixed = !c.fallback && !c.binary && !isUtf8(buf);
+  return { text, ...c, mixed };
 }
 
 // Bytes to write for text that was read as t.
@@ -61,4 +79,4 @@ function charsetNote(t) {
   return t.fallback ? ` · charset ${t.charset} (not valid UTF-8)` : '';
 }
 
-module.exports = { DEFAULT_FALLBACK, singleByteCodec, textOf, bytesOf, charsetNote };
+module.exports = { DEFAULT_FALLBACK, CHARSET_HEAD, BINARY_PROBE, singleByteCodec, pickCharset, textOf, bytesOf, charsetNote };
