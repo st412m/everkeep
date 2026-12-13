@@ -152,7 +152,7 @@ function retryHeld(fn, file, undone, { windows = process.platform === 'win32', s
   for (let i = 0; ; i++) {
     try { return fn(); } catch (e) {
       if (!windows || !HELD.has(e.code)) throw e;
-      if (i === RETRY_MS.length) throw new Error(`${file} is open in another program (${e.code}); close it and try again — ${undone}`);
+      if (i === RETRY_MS.length) throw new Error(`${file} is open in another program (${e.code}); close it and try again - ${undone}`);
       sleep(RETRY_MS[i]);
     }
   }

@@ -88,7 +88,7 @@ test('the home folder: refused, nothing written', async () => {
   const elsewhere = tmpDir();
   const s = await start(home, ['--vault', '${HOME}'], { ...EXT, EVERKEEP_STATE_DIR: elsewhere });
   assert.equal(s.code, 1);
-  assert.match(s.stderr, /is the home folder — give a folder of its own/);
+  assert.match(s.stderr, /is the home folder - give a folder of its own/);
   assert.equal(fs.existsSync(path.join(home, 'CLAUDE.md')), false);
   assert.equal(fs.existsSync(path.join(home, '.vault-policy')), false);
 });

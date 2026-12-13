@@ -155,7 +155,7 @@ test('clear: removes a regular marker only; a missing one is not an error', () =
   run(['set', 'wiki/sub', '--mode', 'never'], s.env);
   let r = run(['clear', 'wiki/sub'], s.env);
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.stdout, `Marker removed: ${s.J('wiki', 'sub', '.vault-policy')} — this directory now follows the rule above it.\nPolicy: overwrite=rev, trash=.vault-trash in ${s.J('wiki')} — inherited from ${s.J('wiki', '.vault-policy')}\n`);
+  assert.equal(r.stdout, `Marker removed: ${s.J('wiki', 'sub', '.vault-policy')} - this directory now follows the rule above it.\nPolicy: overwrite=rev, trash=.vault-trash in ${s.J('wiki')} — inherited from ${s.J('wiki', '.vault-policy')}\n`);
   assert.equal(fs.existsSync(s.J('wiki', 'sub', '.vault-policy')), false);
 
   r = run(['clear', 'wiki/sub'], s.env);
@@ -166,14 +166,14 @@ test('clear: removes a regular marker only; a missing one is not an error', () =
   fs.mkdirSync(s.J('raw', '.vault-policy'));
   r = run(['clear', 'raw'], s.env);
   assert.equal(r.code, 1);
-  assert.equal(r.stderr, `everkeep: ${s.J('raw', '.vault-policy')} is not a regular file (a directory or a symlink); nothing was removed — fix it on disk\n`);
+  assert.equal(r.stderr, `everkeep: ${s.J('raw', '.vault-policy')} is not a regular file (a directory or a symlink); nothing was removed - fix it on disk\n`);
   assert.ok(fs.statSync(s.J('raw', '.vault-policy')).isDirectory());
   fs.rmdirSync(s.J('raw', '.vault-policy'));
   if (!SYMLINK_SKIP) {
     fs.symlinkSync(s.J('wiki', '.vault-policy'), s.J('raw', '.vault-policy'));
     r = run(['clear', 'raw'], s.env);
     assert.equal(r.code, 1);
-    assert.match(r.stderr, /is not a regular file \(a directory or a symlink\); nothing was removed — fix it on disk/);
+    assert.match(r.stderr, /is not a regular file \(a directory or a symlink\); nothing was removed - fix it on disk/);
     assert.ok(fs.lstatSync(s.J('raw', '.vault-policy')).isSymbolicLink());
     assert.ok(fs.existsSync(s.J('wiki', '.vault-policy')));
   }

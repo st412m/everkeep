@@ -54,7 +54,7 @@ function sweepTrash(trashDir, days, root) {
       try {
         fs.unlinkSync(full.path);
         removed++; bytes += st.size;
-        log(`removed ${full.path} · ${ageDays} d old · ${st.size} B`);
+        log(`removed ${full.path} - ${ageDays} d old - ${st.size} B`);
       } catch (err) {
         log(`FAILED to remove ${full.path}: ${err.message}`);
       }
@@ -79,7 +79,7 @@ function runSweep(root) {
   let zones;
   try { zones = P.findMarkerDirs(root, memo); }
   catch (e) { log(`scan failed: ${e.message}`); return; }
-  if (zones.truncated) log('marker scan hit its limit — some deep zones were not visited');
+  if (zones.truncated) log('marker scan hit its limit - some deep zones were not visited');
 
   // Paths, not brands: two brands for the same directory are different
   // objects. Compared with samePath: on a vault that ignores case one trash can
@@ -89,7 +89,7 @@ function runSweep(root) {
 
   for (const dir of zones.dirs) {
     const policy = P.policyForDir(dir, root, memo);
-    if (policy.error) { log(`skipping ${dir.path} — ${policy.error}`); continue; }
+    if (policy.error) { log(`skipping ${dir.path} - ${policy.error}`); continue; }
     if (!policy.retention_enabled) continue;
     const trashDir = P.trashDirOf(policy);
     if (!trashDir) continue;
@@ -98,10 +98,10 @@ function runSweep(root) {
     if (policy.trashOwner.path !== dir.path) continue;
     if (seen.some(s => SP.samePath(s, trashDir.path))) continue;
     seen.push(trashDir.path);
-    if (policy.readonly) { log(`skipping ${trashDir.path} — zone is read-only, trash is meaningless there`); continue; }
+    if (policy.readonly) { log(`skipping ${trashDir.path} - zone is read-only, trash is meaningless there`); continue; }
     let st;
     try { st = fs.lstatSync(trashDir.path); } catch { continue; }
-    if (!st.isDirectory()) { log(`skipping ${trashDir.path} — not a directory`); continue; }
+    if (!st.isDirectory()) { log(`skipping ${trashDir.path} - not a directory`); continue; }
 
     active++;
     const r = sweepTrash(trashDir, policy.retention_days, root);
@@ -110,7 +110,7 @@ function runSweep(root) {
         (r.unstamped ? `, left ${r.unstamped} unstamped file(s) alone` : ''));
   }
 
-  if (!active) log('no zone has auto-purge enabled — nothing to do');
+  if (!active) log('no zone has auto-purge enabled - nothing to do');
 }
 
 // At start, then once a day. unref() so the timer never holds the process up.

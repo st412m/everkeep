@@ -175,7 +175,7 @@ test('non-local bind: no Host/Origin checks, the token alone protects', async ()
   for (const h of ['127.0.0.1', 'localhost', '::1', 'LOCALHOST']) assert.equal(H.isLocalBind(h), true, h);
   for (const h of ['0.0.0.0', '::', '192.0.2.10']) assert.equal(H.isLocalBind(h), false, h);
   assert.equal(H.bindNote(true), '');
-  assert.equal(H.bindNote(false), ' — non-local bind: no Host/Origin checks, the token alone protects the server');
+  assert.equal(H.bindNote(false), ' - non-local bind: no Host/Origin checks, the token alone protects the server');
 });
 
 // A handler on its own port; returns [port, close].

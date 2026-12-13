@@ -244,7 +244,7 @@ test('serve: non-local bind says so on the start line; log_requests masks the to
   const cfg = writeJson(path.join(s.base, 'c.json'), { vault: s.vault, log_requests: true });
   const st = await serve(['--port', '0', '--host', '0.0.0.0', '--token-file', tf], isolatedEnv(s.home, { EVERKEEP_CONFIG: cfg }));
   try {
-    assert.match(st.stderr, /^everkeep \S+ on 0\.0\.0\.0:\d+, vault \S+(?:, case-insensitive vault)?, policies token, doclines \S+ — non-local bind: no Host\/Origin checks, the token alone protects the server\neverkeep: policy page: the connector path with \/policies in place of \/mcp$/m);
+    assert.match(st.stderr, /^everkeep \S+ on 0\.0\.0\.0:\d+, vault \S+(?:, case-insensitive vault)?, policies token, doclines \S+ - non-local bind: no Host\/Origin checks, the token alone protects the server\neverkeep: policy page: the connector path with \/policies in place of \/mcp$/m);
     await post(st.port, `/private_${token}/mcp`, INIT);
     await new Promise(r => setTimeout(r, 100));
     assert.match(st.stderr, /^\[req\] \S+ \S+ POST \/private_\*\*\*\/mcp -> 200 \d+B pv=- ua="[^"]*"$/m);
@@ -285,7 +285,7 @@ test('allowed_hosts: start line and check-config show it; a listed Host passes o
   }
   st = await serve(['--port', '0', '--host', '0.0.0.0', '--token-file', tf], env);
   try {
-    assert.match(st.stderr, /^everkeep \S+ on 0\.0\.0\.0:\d+, vault \S+(?:, case-insensitive vault)?, policies token, doclines \S+ — non-local bind: no Host\/Origin checks, the token alone protects the server\neverkeep: policy page: the connector path with \/policies in place of \/mcp$/m);
+    assert.match(st.stderr, /^everkeep \S+ on 0\.0\.0\.0:\d+, vault \S+(?:, case-insensitive vault)?, policies token, doclines \S+ - non-local bind: no Host\/Origin checks, the token alone protects the server\neverkeep: policy page: the connector path with \/policies in place of \/mcp$/m);
     assert.match(st.stderr, /^everkeep: note: allowed_hosts is not used on a non-local bind \(there are no Host\/Origin checks to relax\)$/m);
   } finally {
     await stop(st);
@@ -307,7 +307,7 @@ test('check-config: resolved settings, toolchain, exit 0/1, no secrets', () => {
   const r = run(['check-config'], isolatedEnv(s.home, { EVERKEEP_VAULT: s.vault, EVERKEEP_TOKEN: token }));
   assert.ok([0, 1].includes(r.code));
   assert.ok(!r.stdout.includes(token));
-  assert.match(r.stdout, new RegExp(`^vault: ${esc(s.vault)} \\(env EVERKEEP_VAULT\\) — directory$`, 'm'));
+  assert.match(r.stdout, new RegExp(`^vault: ${esc(s.vault)} \\(env EVERKEEP_VAULT\\) - directory$`, 'm'));
   assert.match(r.stdout, /^token: env EVERKEEP_TOKEN$/m);
   assert.match(r.stdout, /^listen: 127\.0\.0\.1:3100 \(host default, port default\)$/m);
   assert.match(r.stdout, /^allowed hosts: none$/m);
@@ -344,7 +344,7 @@ test('check-config --vault overrides EVERKEEP_VAULT; unknown flags exit 2', () =
   const other = path.join(s.base, 'other');
   fs.mkdirSync(other);
   let r = run(['check-config', '--vault', other], isolatedEnv(s.home, { EVERKEEP_VAULT: s.vault }));
-  assert.match(r.stdout, new RegExp(`^vault: ${esc(other)} \\(flag --vault\\) — directory$`, 'm'));
+  assert.match(r.stdout, new RegExp(`^vault: ${esc(other)} \\(flag --vault\\) - directory$`, 'm'));
   r = run(['check-config', '--vault=' + path.join(s.base, 'missing')], isolatedEnv(s.home, { EVERKEEP_VAULT: s.vault }));
   assert.equal(r.code, 1);
   assert.match(r.stdout, /problems:\n {2}vault \S+missing: missing/);

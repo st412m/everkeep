@@ -132,7 +132,7 @@ everkeep check-config --vault /home/me/notes
 ```text
 everkeep 1.2.0
 config file: none (looked in /home/me/.config/everkeep/config.json)
-vault: /home/me/notes (flag --vault) — directory
+vault: /home/me/notes (flag --vault) - directory
 vault case: case-sensitive vault
 state dir: /home/me/.local/state/everkeep (default)
 listen: 127.0.0.1:3100 (host default, port default)

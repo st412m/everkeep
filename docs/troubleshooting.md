@@ -79,7 +79,7 @@ On Windows, a refusal starting with `PATH_WINDOWS_NAME` means a name Windows wou
 - `rev mismatch`: the file changed since it was read. Re-read and redo the edit.
 - `Refused — read-only: document formats are not edited by this server`: documents are read-only.
 - The listing tools print `⚠ Policy: BROKEN MARKER`: a `.vault-policy` file is unreadable and locks its whole subtree. Fix it first. See [policies.md](policies.md#if-a-marker-breaks).
-- `… is open in another program (EPERM); close it and try again — the marker was not changed` (Windows): another program, such as an editor, a sync client or a virus scanner, holds the `.vault-policy` file open. Close it and repeat the change.
+- `… is open in another program (EPERM); close it and try again - the marker was not changed` (Windows): another program, such as an editor, a sync client or a virus scanner, holds the `.vault-policy` file open. Close it and repeat the change.
 - `EACCES: permission denied`: not a policy. The operating system does not let the server write there: in Docker the vault must be writable by user id 1000, see [who owns the folder](installation.md#who-owns-the-folder).
 
 ## The server does not start

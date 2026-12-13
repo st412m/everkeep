@@ -326,7 +326,7 @@ async function checkConfigCommand(rest) {
     let kind = 'missing';
     try { kind = fs.statSync(s.vault).isDirectory() ? 'directory' : 'not a directory'; } catch {}
     if (kind !== 'directory') problems.push(`vault ${s.vault}: ${kind}`);
-    out.push(`vault: ${s.vault} (${src.vault}) — ${kind}`);
+    out.push(`vault: ${s.vault} (${src.vault}) - ${kind}`);
     if (kind === 'directory') {
       const SP = require('./safepath');
       out.push(`vault case: ${SP.caseNote(SP.probeCase(s.vault))}`);
@@ -524,9 +524,9 @@ function policyCommand(rest) {
       return 0;
     }
     if (!st.isFile())
-      throw new Error(`${marker.path} is not a regular file (a directory or a symlink); nothing was removed — fix it on disk`);
+      throw new Error(`${marker.path} is not a regular file (a directory or a symlink); nothing was removed - fix it on disk`);
     W.removeMarker(dir);
-    process.stdout.write(`Marker removed: ${marker.path} — this directory now follows the rule above it.\n${policyLine(dir)}\n`);
+    process.stdout.write(`Marker removed: ${marker.path} - this directory now follows the rule above it.\n${policyLine(dir)}\n`);
     return 0;
   } catch (e) {
     if (e.name === 'ConfigError') throw e;
@@ -539,7 +539,7 @@ function policyCommand(rest) {
 // init
 // ---------------------------------------------------------------------------
 
-const AGENT_QUESTION = 'Which assistant will use this vault? 1) Claude (Claude Code, Claude Desktop, claude.ai)  2) another (Codex, Cursor, …) [1]: ';
+const AGENT_QUESTION = 'Which assistant will use this vault? 1) Claude (Claude Code, Claude Desktop, claude.ai)  2) another (Codex, Cursor, ...) [1]: ';
 
 // Asks on stderr, reads answers from stdin: empty or 1 → claude, 2 → other;
 // after 3 unusable answers, or when stdin ends, claude.
@@ -577,8 +577,8 @@ const READY_OTHER = [
 // or null: the home folder, a filesystem root, or something that is not a
 // directory.
 function vaultDirProblem(dir, homedir) {
-  if (dir === path.resolve(homedir)) return `${dir} is the home folder — give a folder of its own, e.g. ~/everkeep`;
-  if (path.parse(dir).root === dir) return `${dir} is a filesystem root — give a folder of its own, e.g. ~/everkeep`;
+  if (dir === path.resolve(homedir)) return `${dir} is the home folder - give a folder of its own, e.g. ~/everkeep`;
+  if (path.parse(dir).root === dir) return `${dir} is a filesystem root - give a folder of its own, e.g. ~/everkeep`;
   let st = null;
   try { st = fs.statSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   if (st && !st.isDirectory()) return `${dir} exists and is not a directory`;

@@ -54,9 +54,9 @@ for (const share of ['Read', 'ReadWrite']) {
     t.diagnostic(`set: ${set.stderr.trim()}`);
     t.diagnostic(`clear: ${clear.stderr.trim()}`);
     assert.equal(set.status, 1);
-    assert.equal(set.stderr, `everkeep: ${s.marker} is open in another program (EPERM); close it and try again — the marker was not changed\n`);
+    assert.equal(set.stderr, `everkeep: ${s.marker} is open in another program (EPERM); close it and try again - the marker was not changed\n`);
     assert.equal(clear.status, 1);
-    assert.equal(clear.stderr, `everkeep: ${s.marker} is open in another program (EBUSY); close it and try again — the marker was not removed\n`);
+    assert.equal(clear.stderr, `everkeep: ${s.marker} is open in another program (EBUSY); close it and try again - the marker was not removed\n`);
     assert.equal(fs.readFileSync(s.marker, 'utf8'), MARKER);
     assert.deepEqual(fs.readdirSync(path.join(s.V, 'wiki')), ['.vault-policy']);
   });

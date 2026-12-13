@@ -19,7 +19,7 @@ test('a file still held after the last pause: one plain message naming the file 
   for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
     const slept = [];
     assert.throws(() => W.retryHeld(() => { throw err(code); }, 'C:\\v\\.vault-policy', 'the marker was not changed', { windows: true, sleep: ms => slept.push(ms) }),
-      e => e.message === `C:\\v\\.vault-policy is open in another program (${code}); close it and try again — the marker was not changed`);
+      e => e.message === `C:\\v\\.vault-policy is open in another program (${code}); close it and try again - the marker was not changed`);
     assert.deepEqual(slept, [50, 100, 200, 400]);
   }
 });

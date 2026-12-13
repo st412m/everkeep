@@ -36,9 +36,9 @@ function fakeRun({ sddl = `D:PAI(A;;FA;;;SY)(A;;FA;;;${SID})`, status = 0, whoam
 
 test('icacls call: inheritance off, full control for the user and SYSTEM, both by SID (localized names do not matter)', () => {
   assert.equal(SYSTEM_SID, 'S-1-5-18');
-  assert.deepEqual(icaclsCommand('C:\\Users\\me\\AppData\\Local\\cheap-eyes\\openrouter-key', SID, ENV), {
+  assert.deepEqual(icaclsCommand('C:\\Users\\me\\.local\\state\\everkeep\\token', SID, ENV), {
     file: 'C:\\Windows\\System32\\icacls.exe',
-    args: ['C:\\Users\\me\\AppData\\Local\\cheap-eyes\\openrouter-key', '/inheritance:r', '/grant:r', `*${SID}:F`, '*S-1-5-18:F'],
+    args: ['C:\\Users\\me\\.local\\state\\everkeep\\token', '/inheritance:r', '/grant:r', `*${SID}:F`, '*S-1-5-18:F'],
   });
   assert.equal(icaclsCommandLine('C:\\a b\\key', SID), `icacls "C:\\a b\\key" /inheritance:r /grant:r "*${SID}:F" "*S-1-5-18:F"`);
   assert.equal(icaclsCommandLine('C:\\k', SID, ['BA', 'S-1-5-21-9-9-9-1003']), `icacls "C:\\k" /inheritance:r /remove:g "*BA" "*S-1-5-21-9-9-9-1003" /grant:r "*${SID}:F" "*S-1-5-18:F"`);

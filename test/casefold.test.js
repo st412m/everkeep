@@ -217,7 +217,7 @@ test('a marker on disk as .VAULT-POLICY is written over in place, never joined b
     assert.match(r.stderr, /is in the trash/);
     r = spawnSync(process.execPath, [CLI, 'policy', 'clear', 'upper'], { env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.split('\n')[0], `Marker removed: ${J('upper', '.VAULT-POLICY')} — this directory now follows the rule above it.`);
+    assert.equal(r.stdout.split('\n')[0], `Marker removed: ${J('upper', '.VAULT-POLICY')} - this directory now follows the rule above it.`);
     assert.deepEqual(fs.readdirSync(J('upper')), []);
   } finally {
     fs.rmSync(env.HOME, { recursive: true, force: true });

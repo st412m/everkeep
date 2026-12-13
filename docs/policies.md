@@ -70,7 +70,7 @@ Policy: overwrite=rev, trash=.vault-trash, auto-purge after 30 d — own marker 
 `everkeep policy clear DIR` removes the marker of `DIR`; the directory follows the rule above it again:
 
 ```text
-Marker removed: /home/me/notes/wiki/drafts/.vault-policy — this directory now follows the rule above it.
+Marker removed: /home/me/notes/wiki/drafts/.vault-policy - this directory now follows the rule above it.
 ```
 
 Invalid input never writes anything.

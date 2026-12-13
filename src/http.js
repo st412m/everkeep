@@ -421,7 +421,7 @@ function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logR
 }
 
 function bindNote(localGuards) {
-  return localGuards ? '' : ' — non-local bind: no Host/Origin checks, the token alone protects the server';
+  return localGuards ? '' : ' - non-local bind: no Host/Origin checks, the token alone protects the server';
 }
 
 function startHttp({ port, host = DEFAULT_HOST, token, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes, log, policyPage = null }) {
