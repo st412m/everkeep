@@ -1,16 +1,19 @@
 'use strict';
 // OAuth 2.1 authorization server for the HTTP endpoint: the discovery
 // documents (RFC 9728 protected resource metadata, RFC 8414 authorization
-// server metadata), the 401 challenge and the token endpoint (authorization
-// code with PKCE S256, refresh with rotation). Public clients only.
+// server metadata), the 401 challenge, the token endpoint (authorization
+// code with PKCE S256, refresh with rotation) and dynamic client registration
+// (RFC 7591). Public clients only.
 
 const store = require('./oauth-store');
+const C = require('./oauth-clients');
 const B = require('./body');
 
 const PRM = '/.well-known/oauth-protected-resource';
 const ASM = '/.well-known/oauth-authorization-server';
 const OIDC = '/.well-known/openid-configuration';
 const TOKEN_PATH = '/oauth/token';
+const REGISTER_PATH = '/oauth/register';
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 const PUBLIC_ONLY = 'only public clients (token_endpoint_auth_method none) are supported';
 
@@ -46,12 +49,14 @@ function authorizationServerMetadata(info) {
     issuer: info.issuer,
     authorization_endpoint: info.issuer + '/oauth/authorize',
     token_endpoint: info.issuer + TOKEN_PATH,
+    registration_endpoint: info.issuer + REGISTER_PATH,
     response_types_supported: ['code'],
     grant_types_supported: ['authorization_code', 'refresh_token'],
     token_endpoint_auth_methods_supported: ['none'],
     code_challenge_methods_supported: ['S256'],
     scopes_supported: ['vault'],
     authorization_response_iss_parameter_supported: true,
+    client_id_metadata_document_supported: true,
   });
 }
 
@@ -62,15 +67,27 @@ const TOKEN_HEADERS = {
   'Access-Control-Allow-Origin': '*',
 };
 
-function createOAuth({ publicUrl, privatePath = true, stateDir, token, now = Date.now, log }) {
+const REGISTER_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'Access-Control-Allow-Origin': '*',
+};
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function createOAuth({ publicUrl, privatePath = true, stateDir, token, now = Date.now, log, clientOptions = {} }) {
   const info = describe(publicUrl);
   const st = store.createStore({ stateDir, token, now, log });
+  const clients = C.createClients({ store: st, now, fetchOptions: clientOptions });
   const documents = { prm: protectedResourceMetadata(info), as: authorizationServerMetadata(info) };
 
   function route(pathname) {
     if (info.prmPaths.has(pathname)) return 'prm';
     if (info.asPaths.has(pathname)) return 'as';
     if (pathname === TOKEN_PATH) return 'token';
+    if (pathname === REGISTER_PATH) return 'register';
     return null;
   }
 
@@ -165,9 +182,67 @@ function createOAuth({ publicUrl, privatePath = true, stateDir, token, now = Dat
     send(200, { access_token: result.access_token, token_type: 'Bearer', expires_in: result.expires_in, refresh_token: result.refresh_token, scope: result.scope });
   }
 
+  async function serveRegister(req, res, logAnswer) {
+    const send = (status, body, extra = {}) => {
+      res.writeHead(status, { ...REGISTER_HEADERS, ...extra });
+      res.end(JSON.stringify(body));
+    };
+    const refuse = (status, error, description, extra) => {
+      logAnswer(req, status, `oauth register: ${error}`);
+      send(status, { error, error_description: description }, extra);
+    };
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { ...REGISTER_HEADERS, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+      res.end();
+      return;
+    }
+    if (req.method !== 'POST') return refuse(405, 'invalid_request', 'use POST', { 'Allow': 'POST, OPTIONS' });
+    const media = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (media !== 'application/json') return refuse(400, 'invalid_client_metadata', 'the body must be application/json');
+
+    const r = await B.readBody(req, { limit: 16 * 1024 });
+    if (r.aborted) return;
+    if (!r.ok) {
+      B.sendTooLarge(req, res, 413, REGISTER_HEADERS, JSON.stringify({ error: 'invalid_client_metadata', error_description: 'request body too large' }), r.destroy);
+      logAnswer(req, 413, 'oauth register: invalid_client_metadata');
+      return;
+    }
+
+    let body = null;
+    try { body = JSON.parse(r.body.toString('utf8')); } catch {}
+    if (!isPlainObject(body)) return refuse(400, 'invalid_client_metadata', 'the body must be a JSON object');
+
+    const uris = body.redirect_uris;
+    if (!Array.isArray(uris) || uris.length === 0 || uris.length > C.MAX_REDIRECT_URIS || !uris.every(u => typeof u === 'string'))
+      return refuse(400, 'invalid_redirect_uri', 'redirect_uris must be 1-20 strings');
+    for (const u of uris) {
+      const problem = C.redirectUriProblem(u);
+      if (problem !== null) return refuse(400, 'invalid_redirect_uri', problem);
+    }
+    if (body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== 'none')
+      return refuse(400, 'invalid_client_metadata', 'only token_endpoint_auth_method none is supported');
+    if (body.grant_types !== undefined && !(Array.isArray(body.grant_types) && body.grant_types.includes('authorization_code')))
+      return refuse(400, 'invalid_client_metadata', 'grant_types must include authorization_code');
+    if (body.response_types !== undefined && !(Array.isArray(body.response_types) && body.response_types.includes('code')))
+      return refuse(400, 'invalid_client_metadata', 'response_types must include code');
+
+    const name = C.cleanName(body.client_name);
+    const reg = st.registerClient({ clientName: name, redirectUris: uris });
+    if (!reg.ok) return refuse(reg.status, reg.error, reg.description);
+    const out = { client_id: reg.client_id, client_id_issued_at: Math.floor(reg.created / 1000) };
+    if (name !== null) out.client_name = name;
+    out.redirect_uris = uris;
+    out.grant_types = ['authorization_code', 'refresh_token'];
+    out.response_types = ['code'];
+    out.token_endpoint_auth_method = 'none';
+    send(201, out);
+  }
+
   // Answers an OAuth route; a rejection goes to the caller's error handler.
   async function handle(req, res, which, logAnswer) {
     if (which === 'token') return serveToken(req, res, logAnswer);
+    if (which === 'register') return serveRegister(req, res, logAnswer);
     return serveDocument(req, res, which, logAnswer);
   }
 
@@ -175,6 +250,7 @@ function createOAuth({ publicUrl, privatePath = true, stateDir, token, now = Dat
     info,
     privatePath,
     store: st,
+    clients,
     issueCode: args => st.issueCode({ ...args, resource: args.resource === undefined ? info.resource : args.resource }),
     checkAccess: t => st.checkAccess(t, info.resource),
     route,

@@ -91,3 +91,31 @@ test('check-config: oauth off, on from env, private path off from the file', () 
   const line = `oauth: on (config ${cfg}), resource https://notes.example.com/pfx/mcp, issuer https://notes.example.com/pfx, private path off`;
   assert.ok(r.stdout.split('\n').includes(line), r.stdout);
 });
+
+test('check-config prints the oauth store line once the store exists', () => {
+  const crypto = require('crypto');
+  const { createOAuth } = require('../src/oauth.js');
+  const { pkceChallenge } = require('../src/oauth-store.js');
+  const s = setup();
+  const stateDir = path.join(s.base, 'state');
+  fs.mkdirSync(stateDir);
+  // Generated per run: a fixture, not a credential.
+  const token = crypto.randomBytes(32).toString('hex');
+  const env = isolatedEnv(s.home, { EVERKEEP_VAULT: s.vault, EVERKEEP_STATE_DIR: stateDir, EVERKEEP_TOKEN: token });
+  let r = run(['check-config'], env);
+  assert.doesNotMatch(r.stdout, /^oauth store:/m, r.stdout);
+
+  const oauth = createOAuth({ publicUrl: 'http://localhost:3100/mcp', stateDir, token, log: () => {} });
+  const clientId = 'https://client.example/oauth/metadata.json';
+  const redirectUri = 'http://localhost/callback';
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const code = oauth.issueCode({ clientId, clientName: null, redirectUri, codeChallenge: pkceChallenge(verifier), scope: 'vault' });
+  const t = oauth.store.redeemCode({ code, clientId, redirectUri, codeVerifier: verifier, resource: oauth.info.resource });
+  assert.equal(t.ok, true, JSON.stringify(t));
+
+  r = run(['check-config'], env);
+  const want = process.platform === 'win32'
+    ? /^oauth store: this user and SYSTEM only \(inheritance off\)$/m
+    : /^oauth store: this user only \(mode 600\)$/m;
+  assert.match(r.stdout, want, r.stdout);
+});

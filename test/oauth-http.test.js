@@ -27,7 +27,7 @@ const LIST = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
 const DAY = 24 * 3600_000;
 
 const PRM_BODY = '{"resource":"https://notes.example.com/mcp","authorization_servers":["https://notes.example.com"],"scopes_supported":["vault"],"bearer_methods_supported":["header"],"resource_name":"Everkeep"}';
-const AS_BODY = '{"issuer":"https://notes.example.com","authorization_endpoint":"https://notes.example.com/oauth/authorize","token_endpoint":"https://notes.example.com/oauth/token","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],"scopes_supported":["vault"],"authorization_response_iss_parameter_supported":true}';
+const AS_BODY = '{"issuer":"https://notes.example.com","authorization_endpoint":"https://notes.example.com/oauth/authorize","token_endpoint":"https://notes.example.com/oauth/token","registration_endpoint":"https://notes.example.com/oauth/register","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],"scopes_supported":["vault"],"authorization_response_iss_parameter_supported":true,"client_id_metadata_document_supported":true}';
 const MISSING = 'Bearer resource_metadata="https://notes.example.com/.well-known/oauth-protected-resource", scope="vault"';
 const INVALID = 'Bearer error="invalid_token", resource_metadata="https://notes.example.com/.well-known/oauth-protected-resource", scope="vault"';
 

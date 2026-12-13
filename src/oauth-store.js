@@ -1,8 +1,8 @@
 'use strict';
-// OAuth grants, authorization codes and access tokens. Codes and access tokens
-// live in memory only; grants (with their refresh tokens) are kept in
-// <state_dir>/oauth-grants.json, readable by this user only. Every secret is
-// kept as its SHA-256 hash.
+// OAuth grants, registered clients, authorization codes and access tokens.
+// Codes and access tokens live in memory only; grants (with their refresh
+// tokens) and registered clients are kept in <state_dir>/oauth-grants.json,
+// readable by this user only. Every secret is kept as its SHA-256 hash.
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -15,6 +15,8 @@ const ACCESS_TTL_S = 3600;
 const REFRESH_TTL_MS = 30 * 24 * 3600_000;
 const REFRESH_GRACE_MS = 60_000;
 const MAX_GRANTS = 200;
+const MAX_CLIENTS = 100;
+const REGISTRATIONS_PER_MIN = 10;
 
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -41,9 +43,11 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
   const codes = new Map();
   const access = new Map();
   const grants = Object.create(null);
+  const clients = Object.create(null);
+  const registrations = [];
 
   function persist() {
-    const { access: a } = FA.writeSecretFile(file, JSON.stringify({ version: 1, token: fingerprint, grants }, null, 1) + '\n');
+    const { access: a } = FA.writeSecretFile(file, JSON.stringify({ version: 1, token: fingerprint, clients, grants }, null, 1) + '\n');
     if (!a.ok) log(`everkeep: ${file} is stored, but its access could not be limited to this user: ${a.error} (see everkeep check-config)`);
   }
 
@@ -58,11 +62,13 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
     const v = j && typeof j === 'object' && !Array.isArray(j) ? j.version : undefined;
     if (v !== 1) return warn(`version ${v}`);
     if (!j.grants || typeof j.grants !== 'object' || Array.isArray(j.grants)) return warn('no grants object');
+    if (j.clients !== undefined && (!j.clients || typeof j.clients !== 'object' || Array.isArray(j.clients))) return warn('no clients object');
     if (j.token !== fingerprint) {
       log('everkeep: the token changed: every OAuth sign-in is revoked');
       persist();
       return;
     }
+    if (j.clients !== undefined) Object.assign(clients, j.clients);
     let dropped = false;
     for (const [id, g] of Object.entries(j.grants)) {
       if (g && g.refresh_expires > now()) grants[id] = g;
@@ -86,8 +92,10 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
   }
 
   function issueAccess(grantId, resource) {
+    const at = now();
+    for (const [h, a] of access) if (a.expires <= at) access.delete(h);
     const t = secret('eka');
-    access.set(sha256(t), { grantId, resource, expires: now() + ACCESS_TTL_S * 1000 });
+    access.set(sha256(t), { grantId, resource, expires: at + ACCESS_TTL_S * 1000 });
     return t;
   }
 
@@ -190,6 +198,33 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
     return a.resource === resource && Object.hasOwn(grants, a.grantId);
   }
 
+  // Dynamic client registration: { ok: true, client_id, created } or { ok: false, status, error, description }.
+  function registerClient({ clientName, redirectUris }) {
+    const t = now();
+    while (registrations.length > 0 && registrations[0] <= t - 60_000) registrations.shift();
+    if (registrations.length >= REGISTRATIONS_PER_MIN)
+      return { ok: false, status: 429, error: 'temporarily_unavailable', description: 'too many registrations; try again in a minute' };
+    while (Object.keys(clients).length >= MAX_CLIENTS) {
+      const granted = new Set(Object.values(grants).map(g => g.client_id));
+      let oldest = null;
+      for (const [id, c] of Object.entries(clients))
+        if (!granted.has(id) && (oldest === null || c.created < clients[oldest].created)) oldest = id;
+      if (oldest === null) return { ok: false, status: 400, error: 'invalid_client_metadata', description: 'too many registered clients' };
+      delete clients[oldest];
+    }
+    const id = 'ekd_' + crypto.randomBytes(16).toString('hex');
+    clients[id] = { client_name: clientName ?? null, redirect_uris: [...redirectUris], created: t };
+    registrations.push(t);
+    persist();
+    return { ok: true, client_id: id, created: t };
+  }
+
+  function getClient(id) {
+    const c = typeof id === 'string' && Object.hasOwn(clients, id) ? clients[id] : null;
+    if (!c) return null;
+    return { client_id: id, client_name: c.client_name, redirect_uris: [...c.redirect_uris] };
+  }
+
   load();
 
   return {
@@ -198,11 +233,15 @@ function createStore({ stateDir, token, now = Date.now, log = line => process.st
     redeemCode,
     refresh,
     checkAccess,
+    registerClient,
+    getClient,
     grantCount: () => Object.keys(grants).length,
+    clientCount: () => Object.keys(clients).length,
+    accessCount: () => access.size,
   };
 }
 
 module.exports = {
-  STORE_FILE, CODE_TTL_MS, ACCESS_TTL_S, REFRESH_TTL_MS, REFRESH_GRACE_MS, MAX_GRANTS,
+  STORE_FILE, CODE_TTL_MS, ACCESS_TTL_S, REFRESH_TTL_MS, REFRESH_GRACE_MS, MAX_GRANTS, MAX_CLIENTS, REGISTRATIONS_PER_MIN,
   pkceChallenge, createStore,
 };

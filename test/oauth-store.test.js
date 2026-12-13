@@ -91,7 +91,7 @@ test('a different token revokes every grant', () => {
   assert.equal(second.grantCount(), 0);
   assert.deepEqual(logs, ['everkeep: the token changed: every OAuth sign-in is revoked']);
   const j = JSON.parse(fs.readFileSync(second.file, 'utf8'));
-  assert.deepEqual(j, { version: 1, token: fingerprint(other), grants: {} });
+  assert.deepEqual(j, { version: 1, token: fingerprint(other), clients: {}, grants: {} });
 });
 
 test('a broken store starts empty with a warning', () => {
@@ -164,4 +164,19 @@ test('no secret reaches the file', () => {
   assert.match(g.code, /^ekc_[A-Za-z0-9_-]{43}$/);
   assert.match(g.access_token, /^eka_[A-Za-z0-9_-]{43}$/);
   assert.match(g.refresh_token, /^ekr_[A-Za-z0-9_-]{43}$/);
+});
+
+test('access tokens replaced by refreshes do not pile up', () => {
+  const dir = tmpDir();
+  const c = clock();
+  const store = newStore(dir, { now: c.now });
+  let g = grant(store);
+  for (let i = 0; i < 50; i++) {
+    c.move(3600_000);
+    const r = store.refresh({ refreshToken: g.refresh_token, clientId: CLIENT, resource: RES });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.ok(store.accessCount() <= 2, `refresh ${i + 1}: ${store.accessCount()} access tokens`);
+    assert.equal(store.checkAccess(r.access_token, RES), true);
+    g = r;
+  }
 });
