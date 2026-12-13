@@ -18,6 +18,14 @@
  * is not localhost, nor a name in allowed_hosts, is refused with 403 (DNS
  * rebinding). On any other address there are no Host/Origin checks and the
  * token alone protects the server.
+ *
+ * The above holds while OAuth is off. With oauth.public_url set (oauth.js):
+ * the discovery documents and /oauth/token are served (also under the URL's
+ * path prefix; Host checked on a localhost bind, Origin not), /mcp without an
+ * Authorization header or with a wrong one answers 401 with WWW-Authenticate
+ * naming the protected resource metadata, /mcp accepts the static token or an
+ * OAuth access token as Bearer, and oauth.private_path false turns
+ * /private_<token>/mcp off (404).
  */
 
 const crypto = require('crypto');
@@ -71,14 +79,44 @@ const PAGE_SUFFIX = '/policies';
 // /private_<candidate>/policies or /private_<candidate>/policies/<rest>.
 const PAGE_PATH = /^\/private_(.*?)\/policies(?:\/|$)/;
 
-// 'ok' | 'page' | 'not_found' | 'unauthorized'
-function authorize(req, token) {
+// With an OAuth prefix: /<prefix>/mcp, /<prefix>/.well-known/... and
+// /<prefix>/oauth/... lose the prefix; any other path is kept as it is.
+function stripPrefix(pathname, prefix) {
+  if (!prefix || !pathname.startsWith(prefix + '/')) return pathname;
+  const rest = pathname.slice(prefix.length);
+  return rest === MCP_SUFFIX || rest.startsWith('/.well-known/') || rest.startsWith('/oauth/') ? rest : pathname;
+}
+
+// With OAuth: 'ok' | 'page' | 'oauth' | 'challenge' | 'invalid_token' | 'not_found'
+function authorizeOAuth(req, token, oauth, rawPathname) {
+  const pathname = stripPrefix(rawPathname, oauth.info.prefix);
+  if (oauth.route(pathname) !== null) return 'oauth';
+  if (pathname.startsWith('/.well-known/')) return 'not_found';
+  const page = pathname.startsWith(PRIVATE_PREFIX) ? PAGE_PATH.exec(pathname) : null;
+  if (page) return sameSecret(page[1], token) ? 'page' : 'not_found';
+  if (pathname.startsWith(PRIVATE_PREFIX) && pathname.endsWith(MCP_SUFFIX)) {
+    if (!oauth.privatePath) return 'not_found';
+    const candidate = pathname.slice(PRIVATE_PREFIX.length, -MCP_SUFFIX.length);
+    return sameSecret(candidate, token) ? 'ok' : 'not_found';
+  }
+  if (pathname === MCP_SUFFIX) {
+    const header = req.headers.authorization;
+    if (header === undefined) return 'challenge';
+    const m = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(header);
+    return m && (sameSecret(m[1], token) || oauth.checkAccess(m[1])) ? 'ok' : 'invalid_token';
+  }
+  return 'not_found';
+}
+
+// 'ok' | 'page' | 'not_found' | 'unauthorized'; with `oauth` see authorizeOAuth.
+function authorize(req, token, oauth = null) {
   let pathname;
   try {
     pathname = new URL(req.url || '/', 'http://localhost').pathname;
   } catch {
     return 'not_found';
   }
+  if (oauth !== null) return authorizeOAuth(req, token, oauth, pathname);
   if (pathname.startsWith('/.well-known/')) return 'not_found';
   const page = pathname.startsWith(PRIVATE_PREFIX) ? PAGE_PATH.exec(pathname) : null;
   if (page) return sameSecret(page[1], token) ? 'page' : 'not_found';
@@ -365,8 +403,9 @@ function forbidden(res, message) {
  * rules (a pre-1.0 token kept inside Home Assistant, see token.js).
  * maxBodyBytes caps the request body (413 beyond it). policyPage (from
  * createTokenPage) serves /private_<token>/policies; without it that path is 404.
+ * oauth (from oauth.js createOAuth) turns OAuth on; null leaves it off.
  */
-function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes = B.bodyLimit(20 * B.MiB), log = m => process.stderr.write(m + '\n'), policyPage = null }) {
+function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes = B.bodyLimit(20 * B.MiB), log = m => process.stderr.write(m + '\n'), policyPage = null, oauth = null }) {
   if (!legacyToken) validateToken(token);
   const localGuards = isLocalBind(host);
   const allowed = allowedHostnames(allowedHosts);
@@ -388,12 +427,30 @@ function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logR
       res.on('finish', () => log(requestLine(req, res.statusCode, bytes(), note)));
     }
 
-    const verdict = authorize(req, token);
+    const verdict = authorize(req, token, oauth);
     if (verdict === 'not_found') { note = '(not found)'; return bare(res, 404); }
     if (verdict === 'unauthorized') {
       note = '(unauthorized)';
       logAnswer(req, 401, 'wrong bearer token');
       return bare(res, 401);
+    }
+    if (verdict === 'challenge' || verdict === 'invalid_token') {
+      const missing = verdict === 'challenge';
+      note = '(unauthorized)';
+      logAnswer(req, 401, missing ? 'no bearer token' : 'wrong bearer token');
+      res.writeHead(401, { 'WWW-Authenticate': oauth.challenge(missing ? 'missing' : 'invalid'), 'content-length': '0', 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (verdict === 'oauth') {
+      note = '(oauth)';
+      if (localGuards) {
+        const h = hostRefusal(req.headers.host, allowed);
+        if (h) { note = '(Host not local)'; logAnswer(req, 403, 'Host not local'); return forbidden(res, h); }
+      }
+      const route = oauth.route(stripPrefix(new URL(req.url, 'http://localhost').pathname, oauth.info.prefix));
+      oauth.handle(req, res, route, logAnswer).catch(e => internalError(req, res, e, logAnswer));
+      return;
     }
     if (localGuards) {
       const h = hostRefusal(req.headers.host, allowed);
@@ -424,8 +481,8 @@ function bindNote(localGuards) {
   return localGuards ? '' : ' - non-local bind: no Host/Origin checks, the token alone protects the server';
 }
 
-function startHttp({ port, host = DEFAULT_HOST, token, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes, log, policyPage = null }) {
-  const listener = createHttpHandler({ token, host, allowedHosts, logRequests, legacyToken, maxBodyBytes, log, policyPage });
+function startHttp({ port, host = DEFAULT_HOST, token, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes, log, policyPage = null, oauth = null }) {
+  const listener = createHttpHandler({ token, host, allowedHosts, logRequests, legacyToken, maxBodyBytes, log, policyPage, oauth });
   const server = http.createServer(listener);
   return new Promise((resolve, reject) => {
     server.once('error', reject);

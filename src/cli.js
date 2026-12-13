@@ -116,11 +116,19 @@ async function serveCommand(rest) {
     policyPage = PP.createTokenPage({ vault, allowedHosts: s.allowed_hosts });
   }
 
+  let oauth = null;
+  if (s.oauth) {
+    oauth = require('./oauth').createOAuth({
+      publicUrl: s.oauth.public_url, privatePath: s.oauth.private_path, stateDir: s.state_dir, token: tok.token,
+      log: line => process.stderr.write(line + '\n'),
+    });
+  }
+
   let server, localGuards;
   try {
     ({ server, localGuards } = await H.startHttp({
       port: s.port, host: s.host, token: tok.token, allowedHosts: s.allowed_hosts, logRequests: s.log_requests, legacyToken: tok.legacy,
-      maxBodyBytes: require('./body').bodyLimit(s.max_text_bytes), policyPage,
+      maxBodyBytes: require('./body').bodyLimit(s.max_text_bytes), policyPage, oauth,
     }));
   } catch (e) {
     say(`cannot listen on ${s.host}:${s.port} (${e.code || e.message})`);
@@ -153,6 +161,8 @@ async function serveCommand(rest) {
   const hosts = s.allowed_hosts;
   const hostsSuffix = localGuards && hosts.length ? `, allowed hosts ${hosts.join(', ')}` : '';
   const lines = [`everkeep ${VERSION} on ${s.host}:${port}, vault ${vault}${caseSuffix(vault)}, policies ${s.policy_page.mode}, doclines ${DOCLINES_VERSION}${hostsSuffix}${H.bindNote(localGuards)}`];
+  if (oauth)
+    lines.push(`everkeep: oauth: on, resource ${oauth.info.resource}, issuer ${oauth.info.issuer}, sign-ins ${oauth.store.grantCount()}${s.oauth.private_path ? '' : ', private path off'}`);
   if (tokenPage) lines.push(`everkeep: policy page: ${PAGE_PATH_NOTE}`);
   if (!localGuards && hosts.length)
     lines.push('everkeep: note: allowed_hosts is not used on a non-local bind (there are no Host/Origin checks to relax)');
@@ -346,6 +356,8 @@ async function checkConfigCommand(rest) {
   out.push(`limits: max_doc_bytes ${s.max_doc_bytes}, max_text_bytes ${s.max_text_bytes}, extract_timeout_s ${s.extract_timeout_s}, cache_max_mb ${s.cache_max_mb}`);
   out.push(`text_charset_fallback: ${s.text_charset_fallback}`);
   out.push(`max_scan_bytes: ${s.max_scan_bytes}`);
+  if (!s.oauth) out.push('oauth: off');
+  else out.push(`oauth: on (${src.oauth}), resource ${s.oauth.public_url}, issuer ${require('./oauth').describe(s.oauth.public_url).issuer}, private path ${s.oauth.private_path ? 'on' : 'off'}`);
 
   const T = require('./token');
   try {
@@ -359,6 +371,8 @@ async function checkConfigCommand(rest) {
   const tokenFile = T.tokenPath(s.state_dir);
   if (fs.existsSync(tokenFile)) out.push(`token file: ${FA.fileAccessLine(tokenFile)}`);
   if (fs.existsSync(s.state_dir)) out.push(`state dir access: ${FA.fileAccessLine(s.state_dir, { dir: true })}`);
+  const oauthStore = path.join(s.state_dir, require('./oauth-store').STORE_FILE);
+  if (fs.existsSync(oauthStore)) out.push(`oauth store: ${FA.fileAccessLine(oauthStore)}`);
 
   out.push('toolchain:');
   for (const [bin, arg] of [['pdfinfo', '-v'], ['pdftoppm', '-v'], ['sqlite3', '-version']]) {

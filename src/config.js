@@ -32,7 +32,7 @@ const DEFAULTS = {
 const PAGE_DEFAULTS = { port: 3101, users: [] };
 
 const KEYS = new Set(['$comment', 'vault', 'port', 'host', 'log_requests', 'max_doc_bytes', 'max_text_bytes',
-  'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir']);
+  'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir', 'oauth']);
 
 class ConfigError extends Error {
   constructor(message) {
@@ -65,6 +65,24 @@ function hostNameProblem(h) {
   try { parsed = new URL(`http://${h}`); } catch { return `"${h}" is not a valid host name`; }
   if (!parsed.hostname || parsed.port || parsed.username || parsed.pathname !== '/' || parsed.search || parsed.hash)
     return `"${h}" is not a valid host name`;
+  return null;
+}
+
+const OAUTH_PREFIX = /^(\/[A-Za-z0-9._~-]+)+$/;
+const OAUTH_LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+// null when value is a valid oauth.public_url, else the problem (for "<name> ...").
+function oauthUrlProblem(value) {
+  let u;
+  try { u = typeof value === 'string' ? new URL(value) : null; } catch { u = null; }
+  if (!u) return 'must be a URL like https://notes.example.com/mcp';
+  if (u.username || u.password || u.search || u.hash) return 'must not carry a user name, a password, a query or a fragment';
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && OAUTH_LOCAL_HOSTS.includes(u.hostname)))
+    return 'must start with https:// (http:// only for localhost)';
+  const prefix = u.pathname.endsWith('/mcp') ? u.pathname.slice(0, -'/mcp'.length) : null;
+  if (prefix === null || (prefix !== '' && !OAUTH_PREFIX.test(prefix)))
+    return 'must end in /mcp, after an optional prefix of plain path segments (A-Z a-z 0-9 . _ ~ -)';
+  if (u.href !== value) return `must be written as ${u.href}`;
   return null;
 }
 
@@ -112,6 +130,20 @@ function parseConfig(raw, file) {
         problems.push('"policy_page.users" must be an array of strings');
     } else {
       problems.push('"policy_page.mode" must be "off", "token" or "ha-ingress"');
+    }
+  }
+  if (raw.oauth !== undefined) {
+    const o = raw.oauth;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) {
+      problems.push('"oauth" must be an object');
+    } else {
+      for (const k of Object.keys(o)) if (!['public_url', 'private_path'].includes(k)) problems.push(`unknown key "oauth.${k}"`);
+      if (o.public_url === undefined) problems.push('"oauth.public_url" is required');
+      else {
+        const why = oauthUrlProblem(o.public_url);
+        if (why) problems.push(`"oauth.public_url" ${why}`);
+      }
+      if (o.private_path !== undefined && typeof o.private_path !== 'boolean') problems.push('"oauth.private_path" must be true or false');
     }
   }
   if (problems.length) throw new ConfigError(`${file}: invalid config\n  ${problems.join('\n  ')}`);
@@ -185,6 +217,17 @@ function loadConfig({ env = process.env, cwd = process.cwd(), homedir = os.homed
   pick('text_charset_fallback', [file.text_charset_fallback, fileSrc], [DEFAULTS.text_charset_fallback, 'default']);
   pick('policy_page', [file.policy_page, fileSrc], [DEFAULTS.policy_page, 'default']);
   pick('allowed_hosts', [file.allowed_hosts, fileSrc], [DEFAULTS.allowed_hosts, 'default']);
+  const envOAuth = envValue(env, 'EVERKEEP_OAUTH_PUBLIC_URL');
+  if (envOAuth !== undefined) {
+    const problem = oauthUrlProblem(envOAuth);
+    if (problem) throw new ConfigError(`env EVERKEEP_OAUTH_PUBLIC_URL: "oauth.public_url" ${problem}`);
+  }
+  const fileOAuth = file.oauth || {};
+  const publicUrl = envOAuth !== undefined ? envOAuth : fileOAuth.public_url;
+  if (publicUrl !== undefined) {
+    settings.oauth = { public_url: publicUrl, private_path: fileOAuth.private_path !== undefined ? fileOAuth.private_path : true };
+    sources.oauth = envOAuth !== undefined ? 'env EVERKEEP_OAUTH_PUBLIC_URL' : fileSrc;
+  }
   if (settings.policy_page.mode === 'ha-ingress')
     settings.policy_page = Object.assign({}, PAGE_DEFAULTS, settings.policy_page);
   pick('state_dir',
@@ -249,5 +292,5 @@ function ensureStateDir(dir) {
 module.exports = {
   DEFAULTS, PAGE_DEFAULTS, ConfigError,
   parseConfig, configCandidates, loadConfig, requireVault, ensureStateDir, assertStateOutsideVault,
-  readConfigFile,
+  readConfigFile, oauthUrlProblem,
 };
