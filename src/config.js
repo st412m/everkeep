@@ -11,6 +11,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const CS = require('./charset');
 
 const MB = 1024 * 1024;
 
@@ -22,6 +23,7 @@ const DEFAULTS = {
   max_text_bytes: 20 * MB,
   extract_timeout_s: 60,
   cache_max_mb: 512,
+  text_charset_fallback: CS.DEFAULT_FALLBACK,
   policy_page: { mode: 'token' },
   allowed_hosts: [],
 };
@@ -29,7 +31,7 @@ const DEFAULTS = {
 const PAGE_DEFAULTS = { port: 3101, users: [] };
 
 const KEYS = new Set(['$comment', 'vault', 'port', 'host', 'log_requests', 'max_doc_bytes', 'max_text_bytes',
-  'extract_timeout_s', 'cache_max_mb', 'policy_page', 'allowed_hosts', 'state_dir']);
+  'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir']);
 
 class ConfigError extends Error {
   constructor(message) {
@@ -84,6 +86,10 @@ function parseConfig(raw, file) {
   if (raw.log_requests !== undefined && typeof raw.log_requests !== 'boolean') problems.push('"log_requests" must be true or false');
   for (const k of ['max_doc_bytes', 'max_text_bytes', 'extract_timeout_s', 'cache_max_mb']) {
     if (raw[k] !== undefined && !isPositiveInt(raw[k])) problems.push(`"${k}" must be a positive integer`);
+  }
+  if (raw.text_charset_fallback !== undefined) {
+    try { raw.text_charset_fallback = CS.singleByteCodec(raw.text_charset_fallback).name; }
+    catch (e) { problems.push(`"text_charset_fallback": ${e.message}`); }
   }
   if (raw.allowed_hosts !== undefined) {
     if (!Array.isArray(raw.allowed_hosts)) problems.push('"allowed_hosts" must be an array of host names');
@@ -175,6 +181,7 @@ function loadConfig({ env = process.env, cwd = process.cwd(), homedir = os.homed
   pick('host', [flags.host, 'flag --host'], [file.host, fileSrc], [DEFAULTS.host, 'default']);
   for (const k of ['log_requests', 'max_doc_bytes', 'max_text_bytes', 'extract_timeout_s', 'cache_max_mb'])
     pick(k, [file[k], fileSrc], [DEFAULTS[k], 'default']);
+  pick('text_charset_fallback', [file.text_charset_fallback, fileSrc], [DEFAULTS.text_charset_fallback, 'default']);
   pick('policy_page', [file.policy_page, fileSrc], [DEFAULTS.policy_page, 'default']);
   pick('allowed_hosts', [file.allowed_hosts, fileSrc], [DEFAULTS.allowed_hosts, 'default']);
   if (settings.policy_page.mode === 'ha-ingress')

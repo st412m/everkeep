@@ -53,15 +53,16 @@ test('non-UTF-8: a change in non-UTF-8 bytes changes the rev', async () => {
   assert.equal(r2, sha8(CP_B));
 });
 
-test('non-UTF-8: edit_file is refused, dry run too, and the bytes stay', async () => {
+test('binary that is not valid UTF-8: edit_file is refused, dry run too, and the bytes stay', async () => {
   const f = path.join(V, 'noedit.txt');
-  fs.writeFileSync(f, CP_A);
-  const rev = await readRev(f);
+  const BIN = Buffer.concat([Buffer.from([0x00, 0xc0]), TAIL]);
+  fs.writeFileSync(f, BIN);
+  const rev = sha8(BIN);
   for (const dryRun of [false, true]) {
     const r = await call('edit_file', { path: f, rev, dryRun, edits: [{ oldText: 'two', newText: '2' }] });
     assert.equal(r.isError, true, r.text);
     assert.match(r.text, /not valid UTF-8/);
-    assert.deepEqual(fs.readFileSync(f), CP_A);
+    assert.deepEqual(fs.readFileSync(f), BIN);
   }
 });
 

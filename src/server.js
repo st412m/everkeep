@@ -7,7 +7,6 @@
 const { execFile } = require('child_process');
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const crypto = require('crypto');
-const { isUtf8 } = require('buffer');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -15,6 +14,7 @@ const P = require('./policy');
 const SQLITE = require('./sqlite');
 const SP = require('./safepath');
 const DOCS = require('./documents');
+const CS = require('./charset');
 const { VERSION } = require('./version');
 
 // grep_files runs this file in a worker thread (workerData.grepWorker): a
@@ -37,13 +37,17 @@ let resolveSafe = null;
 // full check of its own. See safepath.parent().
 let parentDir = null;
 
+// Charset for plain text that is not valid UTF-8.
+let TEXT_CODEC = CS.singleByteCodec(CS.DEFAULT_FALLBACK);
+
 // Returns the resolver; its `root` is the branded vault root. policyMode is
 // policy_page.mode: refusals name the policy editor of that mode. docs: the
 // document settings for documents.js (stateDir for the cache, limits).
-function init(vault, { policyMode = 'off', docs = {} } = {}) {
+function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback } = {}) {
   if (R) throw new Error('the vault is already set for this process');
   P.setEditorMode(policyMode);
   DOCS.init(docs);
+  if (textCharsetFallback) TEXT_CODEC = CS.singleByteCodec(textCharsetFallback);
   ALLOWED_DIR = path.resolve(vault);
   R = SP.createResolver(ALLOWED_DIR);
   resolveSafe = R.resolveSafe;
@@ -56,13 +60,18 @@ function revOfBytes(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 8);
 }
 
-// rev of text that is written to disk as UTF-8.
-function revOf(text) {
-  return revOfBytes(Buffer.from(text, 'utf8'));
-}
-
 function revOfFile(p) {
   return revOfBytes(fs.readFileSync(p.path));
+}
+
+// Bytes of text read as t; a character the fallback charset lacks refuses the write.
+function bytesOrRefuse(p, text, t) {
+  try { return CS.bytesOf(text, t, TEXT_CODEC); }
+  catch (e) {
+    if (e.codePoint === undefined) throw e;
+    const u = e.codePoint.toString(16).toUpperCase().padStart(4, '0');
+    throw new Error(`Refused - ${p.path} is ${t.charset} text (not valid UTF-8), and ${t.charset} has no "${e.charsetChar}" (U+${u}). Nothing was written.`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -599,9 +608,10 @@ function grepRun(job) {
     if (buf.subarray(0, 4096).includes(0)) { skippedBinary++; continue; }
     scanned++; scannedBytes += size;
 
-    const text = buf.toString('utf8');
+    const t = CS.textOf(buf, TEXT_CODEC);
+    const text = t.text;
     const { lines } = splitLines(stripBom(text));
-    const { block, stop } = grepBlock(`${file} · rev ${revOfBytes(buf)} · ${lines.length} lines`, lines, re, job, acc, n => String(n));
+    const { block, stop } = grepBlock(`${file} · rev ${revOfBytes(buf)} · ${lines.length} lines${CS.charsetNote(t)}`, lines, re, job, acc, n => String(n));
     if (block) out.push(block);
     if (stop) { truncated = stop; break; }
   }
@@ -621,7 +631,7 @@ function grepSpawn(job, timeoutMs = GREP_TIMEOUT_MS) {
       // stdout/stderr: true — the worker's output is not piped into the
       // process's own stdout, which carries the protocol in stdio mode.
       worker = new Worker(__filename, {
-        workerData: { grepWorker: true, vault: ALLOWED_DIR },
+        workerData: { grepWorker: true, vault: ALLOWED_DIR, textCharsetFallback: TEXT_CODEC.name },
         stdout: true, stderr: true,
       });
     } catch (e) { reject(e); return; }
@@ -925,7 +935,8 @@ async function callTool(name, args) {
       if (kind.kind === 'document' || (kind.kind === 'textOnDisk' && extract))
         return [{ type: 'text', text: readDocument(p, await documentOrRefusal(p), args) }];
       const raw = fs.readFileSync(p.path);
-      let text = raw.toString('utf8');
+      const t = CS.textOf(raw, TEXT_CODEC);
+      let text = t.text;
       // offset/limit is the only branch that changes the response shape.
       if (args.offset !== undefined || args.limit !== undefined) {
         const { lines } = splitLines(stripBom(text));
@@ -935,7 +946,7 @@ async function callTool(name, args) {
         const limit = args.limit === undefined ? lines.length : toInt(args.limit, 'limit');
         if (limit < 1) throw new Error('limit must be >= 1');
         const end = Math.min(lines.length, start + limit - 1);
-        const head = `${p.path} · rev ${revOfBytes(raw)} · lines ${start}-${end} of ${lines.length}`;
+        const head = `${p.path} · rev ${revOfBytes(raw)} · lines ${start}-${end} of ${lines.length}${CS.charsetNote(t)}`;
         return [{ type: 'text', text: `${head}\n${lines.slice(start - 1, end).join('\n')}` }];
       }
       // head/tail slice the same line array as everything else: splitLines()
@@ -1060,7 +1071,8 @@ async function callTool(name, args) {
             results.push(`=== ${fp} ===\n${docText(p, r, 1, b, { cutHint: cut ? 'read_text_file offset/limit' : null })}`);
             continue;
           }
-          results.push(`=== ${fp} ===\n${fs.readFileSync(p.path, 'utf8')}`);
+          const t = CS.textOf(fs.readFileSync(p.path), TEXT_CODEC);
+          results.push(`=== ${fp}${t.fallback ? ` (${t.charset}, not valid UTF-8)` : ''} ===\n${t.text}`);
         }
         catch (e) { results.push(`=== ${fp} ===\nERROR: ${e.message}`); }
       }
@@ -1075,8 +1087,10 @@ async function callTool(name, args) {
       // Both destinations are checked paths: p from resolveSafe, its directory
       // from parentDir.
       fs.mkdirSync(parentDir(p).path, { recursive: true });
-      fs.writeFileSync(p.path, args.content, 'utf8');
-      return [{ type: 'text', text: `${existed ? 'Overwritten' : 'Written'}: ${p.path} · rev ${revOf(args.content)}` }];
+      const prev = existed ? CS.textOf(fs.readFileSync(p.path), TEXT_CODEC) : null;
+      const bytes = prev && prev.fallback ? bytesOrRefuse(p, args.content, prev) : Buffer.from(args.content, 'utf8');
+      fs.writeFileSync(p.path, bytes);
+      return [{ type: 'text', text: `${existed ? 'Overwritten' : 'Written'}: ${p.path} · rev ${revOfBytes(bytes)}${prev ? CS.charsetNote(prev) : ''}` }];
     }
 
     case 'edit_file': {
@@ -1088,9 +1102,10 @@ async function callTool(name, args) {
       await assertNotDocument(p);
       const raw = fs.readFileSync(p.path);
       const rev0 = revOfBytes(raw);
-      if (!isUtf8(raw))
-        throw new Error(`Refused - ${p.path} is not valid UTF-8 text. edit_file rewrites the whole file as UTF-8 and would destroy its other bytes. Nothing was written.`);
-      let text = raw.toString('utf8');
+      const t = CS.textOf(raw, TEXT_CODEC);
+      if (t.binary)
+        throw new Error(`Refused - ${p.path} is not valid UTF-8 and looks binary (a NUL byte near the start). edit_file edits text only. Nothing was written.`);
+      let text = t.text;
       guardOverwrite(p, zone, args.rev, 'edited');
 
       const byLine = edits.some(e => e && (e.startLine !== undefined || e.endLine !== undefined));
@@ -1160,8 +1175,9 @@ async function callTool(name, args) {
           lines.splice(e.s - 1, e.en - e.s + 1, ...insLines);
         }
         const out = joinLines(lines, eol);
-        if (!dry) fs.writeFileSync(p.path, out, 'utf8');
-        const rev1 = revOf(out);
+        const bytes = bytesOrRefuse(p, out, t);
+        if (!dry) fs.writeFileSync(p.path, bytes);
+        const rev1 = revOfBytes(bytes);
         return [{ type: 'text', text:
           `${dry ? '[DRY RUN] ' : ''}${norm.length} line edit(s) — ${p.path}\n` +
           `lines ${before} → ${lines.length} · rev ${rev0} → ${rev1}` +
@@ -1175,8 +1191,9 @@ async function callTool(name, args) {
         // A function, not a string: a string replacement expands $&, $`, $' and $$.
         text = text.replace(edit.oldText, () => edit.newText);
       }
-      if (!dry) fs.writeFileSync(p.path, text, 'utf8');
-      return [{ type: 'text', text: `${dry ? '[DRY RUN] ' : ''}${edits.length} edit(s) applied to ${p.path} · rev ${rev0} → ${revOf(text)}` }];
+      const bytes = bytesOrRefuse(p, text, t);
+      if (!dry) fs.writeFileSync(p.path, bytes);
+      return [{ type: 'text', text: `${dry ? '[DRY RUN] ' : ''}${edits.length} edit(s) applied to ${p.path} · rev ${rev0} → ${revOfBytes(bytes)}` }];
     }
 
     case 'create_directory': {
@@ -1360,9 +1377,10 @@ async function callTool(name, args) {
         try {
           const buf = fs.readFileSync(p.path);
           if (!buf.subarray(0, 4096).includes(0)) {
-            const text = buf.toString('utf8');
-            info.lines = splitLines(stripBom(text)).lines.length;
+            const t = CS.textOf(buf, TEXT_CODEC);
+            info.lines = splitLines(stripBom(t.text)).lines.length;
             info.rev = revOfBytes(buf);
+            if (t.fallback) info.charset = t.charset;
           }
         } catch {}
       }
@@ -1509,7 +1527,7 @@ async function handleMcpRequest(body) {
 
 if (GREP_WORKER) {
   // Worker thread: do one grep job and answer; grepSpawn() terminates it.
-  init(workerData.vault);
+  init(workerData.vault, { textCharsetFallback: workerData.textCharsetFallback });
   parentPort.on('message', job => {
     let out;
     try { out = grepRun(job); }

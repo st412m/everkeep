@@ -416,9 +416,9 @@ for (const d of DOC_FILES) {
 for (const needle of ['· rev ${revOfBytes(buf)} · ${lines.length} lines',
                       '· rev ${revOfBytes(raw)} · lines ${start}-${end} of ${lines.length}',
                       'match(es) in ${r.files} file(s) · scanned',
-                      ': ${p.path} · rev ${revOf(args.content)}',
+                      ': ${p.path} · rev ${revOfBytes(bytes)}',
                       'lines ${before} → ${lines.length} · rev ${rev0} → ${rev1}',
-                      'edit(s) applied to ${p.path} · rev ${rev0} → ${revOf(text)}',
+                      'edit(s) applied to ${p.path} · rev ${rev0} → ${revOfBytes(bytes)}',
                       "case 'page': return `p.${best.n}`;",
                       "case 'sheet': return `sheet ${best.label || best.n}`;"]) {
   results.checked++;
