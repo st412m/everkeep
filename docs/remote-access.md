@@ -84,6 +84,8 @@ notes.example.com {
 
 The Vault policies page is at the same address with /policies in place of /mcp. Saving on it needs the proxy to pass the original Host header (Caddy does by default; with nginx: proxy_set_header Host $host;), or the public name in allowed_hosts.
 
+The example passes every path. A proxy or tunnel that passes only chosen paths, such as `/mcp`, must also pass `/upload/` and everything below it when [upload links](files-from-chat.md#the-upload-page) are on, and the OAuth paths when OAuth is on, see [what a proxy or tunnel must pass](oauth.md#what-a-proxy-or-tunnel-must-pass).
+
 Everkeep speaks plain HTTP; never publish port 3100 itself without TLS in front.
 
 ## Without Docker
@@ -112,6 +114,8 @@ claude.ai can connect in three ways. Use the first one your connector dialog off
 3. **The secret path**, for clients that cannot send headers. Join your public address and the first line `everkeep token` prints: `https://<your public address>/private_<token>/mcp`, and add the connector with that URL.
 
 The connector then appears in Claude Desktop and the Claude apps signed in to the same account.
+
+With upload links on, the same public address also serves the upload page for files from a phone or a chat; see [files from the chat](files-from-chat.md#the-public-address).
 
 To check the address from any computer, ask for the tool list with the header:
 

@@ -7,12 +7,12 @@
     "url": "https://github.com/st412m/everkeep",
     "source": "github"
   },
-  "version": "1.3.0",
+  "version": "1.4.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "everkeep",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "transport": {
         "type": "stdio"
       },
@@ -30,6 +30,22 @@
           "isRequired": false,
           "isSecret": false,
           "format": "filepath"
+        },
+        {
+          "name": "EVERKEEP_SAVE_ATTACHMENTS",
+          "description": "true offers the tool save_attachments, which saves files attached in ChatGPT into the vault; default false",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "EVERKEEP_UPLOAD_LINKS",
+          "description": "true offers the tool create_upload_link (upload pages for a folder); only when the server runs over HTTP with everkeep serve, not on stdio as started here; default false",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "boolean",
+          "default": "false"
         }
       ]
     }

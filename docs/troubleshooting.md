@@ -6,7 +6,7 @@ Symptoms and what they mean: a client that shows no tools or old tools, HTTP sta
 
 Go through these in order:
 
-1. **Is the server running?** In Docker: `docker ps` lists `everkeep`; `docker logs everkeep` shows its start line, `everkeep 1.3.0 on 0.0.0.0:3100, vault /vault, …`.
+1. **Is the server running?** In Docker: `docker ps` lists `everkeep`; `docker logs everkeep` shows its start line, `everkeep 1.4.0 on 0.0.0.0:3100, vault /vault, …`.
 2. **Is the token current?** `everkeep token` (in Docker: `docker exec everkeep everkeep token`) prints the path and the header in force. After `everkeep token --new` the server must be restarted, and every client updated.
 3. **Does the address answer?** Run the `curl` check below against the same URL the client uses. For claude.ai, run it from another network (a phone hotspot), because claude.ai comes from the internet.
 4. **Do requests arrive?** Switch on the [request log](#seeing-the-requests) and connect again.
@@ -71,12 +71,18 @@ claude.ai connects from Anthropic's published addresses, `160.79.104.0/21` and `
 
 ## A path is refused
 
-The refusal starts with `PATH_OUTSIDE_VAULT` when the path is not inside the vault. Every tool is affected, reading as well as writing, and nothing is read or written when it fires. The usual causes:
+The refusal starts with `PATH_OUTSIDE_VAULT` when the path is not inside the vault. For a path that points elsewhere it names the vault, so the assistant can correct the path:
+
+```text
+Error: PATH_OUTSIDE_VAULT: /home/me/notes/todo.md (the vault is /vault)
+```
+
+Every tool is affected, reading as well as writing, and nothing is read or written when it fires. The usual causes:
 
 - The path is simply somewhere else, or climbs out of the vault with `..`.
 - It is a sibling directory whose name starts with the vault's own — `/srv/notes_old` is not inside `/srv/notes`.
 - Something on the way is a symlink leading out of the vault. This is checked against the resolved path, so a symlink that leaves the vault and points back into it is refused too, at the destination of the write.
-- The client uses paths of another setup. In Docker the vault is `/vault`; `list_allowed_directories` shows the root.
+- The client uses paths of another setup. In Docker the vault is `/vault`; the refusal and `list_allowed_directories` show the root.
 - The path names the vault in another letter case or Unicode form, on a file system that treats them as one folder (macOS, Windows). The message then ends with `(the vault is … - spell the path with that prefix)`; use the spelling it shows.
 
 On Windows, a refusal starting with `PATH_WINDOWS_NAME` means a name Windows would read as something else: a colon (an alternate data stream), a trailing space or period (Windows drops it), a reserved device name such as `CON` or `NUL` with or without an extension, an 8.3 short name such as `VAULT-~1` (use the full name), or a path starting with `\\?\` or `\\.\`. Nothing is read or written. On Linux and macOS these are ordinary names.

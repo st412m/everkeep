@@ -45,6 +45,9 @@ A request body element that is not a JSON object gets `-32600`.
 | `src/retention.js` | the trash auto-purge sweep |
 | `src/sqlite.js` | `sqlite_schema` and `sqlite_query`: open strategy, statement checks, memory-limit confirmation |
 | `src/documents.js` | documents through doclines: detection, the cache, the extraction queue |
+| `src/attachments.js` | `save_attachments`: the link check, the download, the type by content, file names |
+| `src/uploads.js` | `create_upload_link`: the links, the upload page and the uploads it receives |
+| `src/picture.js` | the reduced copy of a large JPEG or PNG for `read_media_file` |
 | `src/version.js` | the version, from `package.json` |
 | `scripts/toolchain-check.sh` | `build`: version guard, no canvas, smoke test of PDF, documents and SQLite; `smoke`: the smoke test alone (CI on macOS); `runtime`: version banner |
 | `Dockerfile`, `compose.example.yaml` | the standalone image and a Compose setup |
@@ -58,6 +61,16 @@ The version has one source: `version` in `package.json`, read by `src/version.js
 The check that a path is inside the vault lives in one module, `safepath.js`, and it is the only place that can produce a path the rest of the server accepts. `policy.js`, `retention.js`, `sqlite.js` and `documents.js` accept only such a path and refuse anything else, before they touch the disk, with the code `UNVERIFIED_PATH`. That code is internal: it means one part of the server called another incorrectly. A client cannot produce it, because every tool resolves its path arguments first; in the log, it points to a bug. A path from outside the vault is a different, user-visible refusal, `PATH_OUTSIDE_VAULT`.
 
 Moving *down* from a checked directory — the step every tree walk takes, one name at a time from a directory listing — needs no new check, because those walks do not follow symlinks. Moving *up* does: the check verifies the real path of the path itself, not of its ancestors, so the parent of a checked path is re-checked in full, and a destination reached through a symlink that leaves the vault and leads back in is refused. Every destination of a write, a directory creation or a rename is a path the check produced for that exact destination, including the name a file is given inside a trash directory.
+
+### Files from the chat
+
+`attachments.js` checks a download link (https, default port, no credentials or fragment, a host name, the allowed hosts unless the call is ChatGPT's) and downloads one file with a lookup that refuses non-public addresses, no redirects, a size limit and the call's deadline. The bytes are streamed into a temporary file in the incoming directory while their SHA-256 and first 64 bytes are taken. The first bytes give the type (PNG, JPEG, GIF, WebP, HEIC, PDF) and so the extension; `cleanName()` makes a safe file name of what the client passed.
+
+`uploads.js` keeps the upload links in memory, under the SHA-256 of each link, and answers everything under `/upload/`: the page with `GET`, one file with `PUT`. `http.js` hands it these requests before the token check. The body of a `PUT` is streamed into the incoming directory the same way. Both tools then save through `storeFile` in `server.js`: it reads the policy again, never overwrites (`COPYFILE_EXCL`, the same bytes count as already saved), and removes the temporary file in every case.
+
+`picture.js` makes the reduced copy for `read_media_file`. It wraps the picture into a one-page PDF and renders that with `pdftoppm`, as `read_pdf_page` does. A JPEG, and a PNG without transparency, go in without being decoded; a PNG with transparency is decoded row by row and put on white first. The EXIF orientation of a JPEG becomes a page rotation. Any failure means the file is sent as it is.
+
+The incoming directory is `<state_dir>/incoming`, created with mode 0700 when either feature is on. At start Everkeep removes the temporary files there that are at least 10 minutes old, left by a server that stopped mid-download. Younger ones may belong to another process sharing the state directory.
 
 ## Adding a tool
 

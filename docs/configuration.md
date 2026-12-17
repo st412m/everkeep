@@ -7,7 +7,7 @@ Where Everkeep takes its settings from, every key, the token, the state director
 In this order, the first that sets a value wins:
 
 1. command-line flags: `--vault`, `--host`, `--port`, `--token-file`;
-2. environment variables: `EVERKEEP_VAULT`, `EVERKEEP_STATE_DIR`, `EVERKEEP_TOKEN`, `EVERKEEP_CONFIG`, `EVERKEEP_OAUTH_PUBLIC_URL`, `EVERKEEP_OAUTH_CIMD`;
+2. environment variables: `EVERKEEP_VAULT`, `EVERKEEP_STATE_DIR`, `EVERKEEP_TOKEN`, `EVERKEEP_CONFIG`, `EVERKEEP_OAUTH_PUBLIC_URL`, `EVERKEEP_OAUTH_CIMD`, `EVERKEEP_SAVE_ATTACHMENTS`, `EVERKEEP_UPLOAD_LINKS`;
 3. the config file;
 4. the defaults.
 
@@ -26,11 +26,15 @@ The config file is the one named by `EVERKEEP_CONFIG` (it must exist), else `~/.
   "extract_timeout_s": 60,
   "cache_max_mb": 512,
   "text_charset_fallback": "windows-1251",
-  "policy_page": { "mode": "token" }
+  "policy_page": { "mode": "token" },
+  "save_attachments": false,
+  "attachment_hosts": [],
+  "max_attachment_bytes": 104857600,
+  "upload_links": false
 }
 ```
 
-It has no `oauth` key: that key turns OAuth on, see [Signing in with OAuth](oauth.md).
+It has no `oauth` key: that key turns OAuth on, see [Signing in with OAuth](oauth.md). Nor has it `upload_public_url`, which has no default.
 
 ## Keys
 
@@ -50,13 +54,20 @@ It has no `oauth` key: that key turns OAuth on, see [Signing in with OAuth](oaut
 | `cache_max_mb` | | `512` | Size of the document cache; the least recently used entries go first. |
 | `oauth` | `EVERKEEP_OAUTH_PUBLIC_URL`, `EVERKEEP_OAUTH_CIMD` | none: OAuth off | An object with three keys. `public_url` (required in the object; env `EVERKEEP_OAUTH_PUBLIC_URL`) turns OAuth on. `private_path` (default `true`): `false` turns the secret path off. `cimd` (default `true`; env `EVERKEEP_OAUTH_CIMD`, `true` or `false`): `false` makes apps register themselves instead of being fetched. See [Signing in with OAuth](oauth.md). |
 | `policy_page` | | `{"mode": "token"}` | "token": the Vault policies page on the MCP port, at the connector path with /policies in place of /mcp. "off": no page. `{"mode": "ha-ingress", "port": 3101, "users": []}` in the Home Assistant app only. |
+| `save_attachments` | `EVERKEEP_SAVE_ATTACHMENTS` | `false` | `true` offers the tool `save_attachments`, which saves files attached in ChatGPT into the vault. Not in the Claude Desktop extension. See [Files from the chat](files-from-chat.md). |
+| `attachment_hosts` | | `[]` | Extra host names `save_attachments` may download from when the call does not come from ChatGPT, exact names without a scheme, a port or a path; not IP addresses. See [security](security.md#downloads-save_attachments). |
+| `max_attachment_bytes` | | `104857600` (100 MB) | The largest file `save_attachments` downloads and an upload link takes. |
+| `upload_links` | `EVERKEEP_UPLOAD_LINKS` | `false` | `true` offers the tool `create_upload_link` over HTTP: a link to an upload page for one folder, 15 minutes, up to 20 files. |
+| `upload_public_url` | | none | The public address upload links start with, without `/mcp`, such as `https://notes.example.com`. Without it, links take `oauth.public_url` without `/mcp`, else the address of the request. See [the public address](files-from-chat.md#the-public-address). |
 | `$comment` | | | Free text, ignored. |
 
 The Docker image sets `EVERKEEP_VAULT=/vault` and `EVERKEEP_STATE_DIR=/data`; a config file mounted into the container uses container paths.
 
+`EVERKEEP_SAVE_ATTACHMENTS` and `EVERKEEP_UPLOAD_LINKS` take `true` or `false`; anything else stops the start.
+
 ## The state directory
 
-It holds the file `token`, the folder `doc-cache` and, with OAuth on, the file `oauth-grants.json` (see [Signing in with OAuth](oauth.md#where-it-is-stored)). Everkeep creates it on start with mode 0700; the token file and `oauth-grants.json` get mode 0600. It must be outside the vault, so that no tool can read the token or the cache; a state directory inside the vault stops the start:
+It holds the file `token`, the folder `doc-cache`, with OAuth on the file `oauth-grants.json` (see [Signing in with OAuth](oauth.md#where-it-is-stored)), and with `save_attachments` or `upload_links` on the folder `incoming`, where a file waits between arriving and being saved. Files left in `incoming` by a server that stopped are removed at the next start, once they are 10 minutes old. Everkeep creates it on start with mode 0700; the token file and `oauth-grants.json` get mode 0600. It must be outside the vault, so that no tool can read the token or the cache; a state directory inside the vault stops the start:
 
 ```text
 everkeep: state_dir /srv/notes/state is inside the vault /srv/notes: it holds the token and the document cache, which the tools must not reach
@@ -118,7 +129,7 @@ With `--host 0.0.0.0` (or another non-local address) it answers on the network, 
 The start line on stderr shows what is in force:
 
 ```text
-everkeep 1.3.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.1, allowed hosts notes.example.ts.net
+everkeep 1.4.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.1, allowed hosts notes.example.ts.net
 everkeep: policy page: the connector path with /policies in place of /mcp
 ```
 
@@ -130,7 +141,7 @@ With `"log_requests": true` every HTTP request produces one line on stderr:
 [req] 2026-10-13T10:56:25.478Z 160.79.106.34 POST /private_***/mcp -> 200 172B pv=- ua="Claude-User"
 ```
 
-Fields: UTC time, client address (`CF-Connecting-IP`, then the first `X-Forwarded-For` address, then the socket address), method, path with the token masked as `/private_***`, status, response size, the `MCP-Protocol-Version` header (`-` when absent), user agent. Refused requests carry `(not found)`, `(unauthorized)`, `(Host not local)` or `(Origin not local)` at the end; with OAuth on, requests to its paths carry `(oauth)`. How to use it: [troubleshooting](troubleshooting.md#seeing-the-requests).
+Fields: UTC time, client address (`CF-Connecting-IP`, then the first `X-Forwarded-For` address, then the socket address), method, path with the token masked as `/private_***`, status, response size, the `MCP-Protocol-Version` header (`-` when absent), user agent. Refused requests carry `(not found)`, `(unauthorized)`, `(Host not local)` or `(Origin not local)` at the end; with OAuth on, requests to its paths carry `(oauth)`; with upload links on, requests to an upload page carry `(upload)`, and their path is written as `/upload/***`. How to use it: [troubleshooting](troubleshooting.md#seeing-the-requests).
 
 The path is printed with its query, cut at 120 characters. For a sign-in request that is the query of `/oauth/authorize`: the app's client id, its redirect address, the PKCE challenge and the state, none of them a secret:
 
@@ -153,7 +164,7 @@ EVERKEEP_VAULT=/home/me/notes everkeep check-config
 ```
 
 ```text
-everkeep 1.3.0
+everkeep 1.4.0
 config file: none (looked in /home/me/.config/everkeep/config.json)
 vault: /home/me/notes (env EVERKEEP_VAULT) - directory
 vault case: case-sensitive vault
@@ -166,6 +177,8 @@ limits: max_doc_bytes 52428800, max_text_bytes 20971520, extract_timeout_s 60, c
 text_charset_fallback: windows-1251
 max_scan_bytes: 1073741824
 oauth: off
+save_attachments: off
+upload_links: off
 token: /home/me/.local/state/everkeep/token
 token file: this user only (mode 600)
 state dir access: this user only (mode 700)
@@ -189,5 +202,14 @@ and, once there are sign-ins or registered apps, a line follows `state dir acces
 ```text
 oauth store: this user only (mode 600)
 ```
+
+With `save_attachments` and `upload_links` on in the config file, their lines become
+
+```text
+save_attachments: on (config /home/me/.config/everkeep/config.json), max_attachment_bytes 104857600, extra hosts none
+upload_links: on (config /home/me/.config/everkeep/config.json), public address https://notes.example.com
+```
+
+The public address is `upload_public_url`, else `oauth.public_url` without `/mcp`, else `from the request`. When the features are on, `everkeep serve` prints the same lines at start, after `everkeep:`.
 
 It exits with 0 when everything is in order and 1 with a list of problems otherwise. `vault case` says whether the vault's file system ignores letter case; the protection does not depend on it (see [policies](policies.md#letter-case)).

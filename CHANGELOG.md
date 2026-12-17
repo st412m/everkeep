@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.0 — unreleased
+
+### Added
+- **`save_attachments`**, off unless `save_attachments` (or `EVERKEEP_SAVE_ATTACHMENTS`) is `true`: saves up to 20 files a client passes as attachments (`download_url`, `file_id`) into a folder of the vault, byte for byte. Tested with ChatGPT on the web and on Android. The folder is checked before any download and created when the first file is saved. The extension follows the content for PNG, JPEG, GIF, WebP, HEIC and PDF; names are cleaned and cut to 200 bytes. An existing file is never overwritten, in any policy: the same bytes are reported as already saved, other bytes are refused. A saved WebP adds a line that ChatGPT may have compressed the picture, with the way to the original. Offered over HTTP and on stdio, not in the Claude Desktop extension.
+- **`create_upload_link`**, over HTTP only, off unless `upload_links` (or `EVERKEEP_UPLOAD_LINKS`) is `true`: a link to an upload page for one folder of the vault, valid for 15 minutes and for up to 20 files; at most 50 links at once. The page works in any browser; an agent sends a file to the link with `curl -T`. The link needs no token. It starts with `upload_public_url`, else `oauth.public_url` without `/mcp`, else the `Host` of the request. Saving follows the rules of `save_attachments`; the page sends a file whose name is taken by another file again as "name (2).ext" and so on.
+- Settings `attachment_hosts` (extra hosts to download from when the call is not ChatGPT's), `max_attachment_bytes` (default 100 MB, for both tools) and `upload_public_url`. `check-config` and the start lines show both features. Files wait in `<state_dir>/incoming`; files left there 10 minutes or more are removed at start.
+- One log line per saved or refused file, and per upload: size and outcome, never the link, a name or a path. The request log writes upload paths as `/upload/***`.
+- Documentation: [Files from the chat](docs/files-from-chat.md).
+
+### Changed
+- `read_media_file` shows a JPEG or PNG over 1.5 MB as a reduced JPEG copy, at most 2000 px on the long side, with a line giving both sizes; the file in the vault is unchanged. It needs poppler; without it the file is sent as it is.
+- `PATH_OUTSIDE_VAULT` names the vault for a path that points elsewhere: `(the vault is <root>)`. Before, it did so only when the path spelled the vault in another letter case or Unicode form.
+- The start line for a new token says `secret path:`, not `claude.ai connector path:`.
+- `everkeep init` and the Claude Desktop extension refuse a folder that is a copy of Everkeep's source code (a `package.json` named `everkeep`).
+
+### Security
+- Downloads of `save_attachments` must be `https` on the default port, name a host (not an IP address), carry no credentials or fragment, and resolve only to public addresses (198.18.0.0/15 is accepted for fake-IP proxies); redirects are not followed, compressed answers are refused, size and time are limited. Any host is accepted in a call from ChatGPT, which fills in the link itself; other clients are held to ChatGPT's storage hosts and `attachment_hosts`. An upload link is 32 random bytes, kept in memory as its SHA-256, and gives only adding files to one folder until it expires; the upload page loads nothing from elsewhere and stores nothing in the browser. See [security](docs/security.md#files-from-the-chat).
+
 ## 1.3.0 — 2026-12-13
 
 ### Added

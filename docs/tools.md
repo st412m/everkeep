@@ -2,9 +2,11 @@
 
 Every tool the server offers, with its parameters and what it returns. Look here when you need an exact parameter name, a default, or the difference between two similar tools. The grouping matches the README.
 
+There are 20 tools, and 2 more when they are turned on in the configuration: `save_attachments` and `create_upload_link`, see [Files from the chat](#files-from-the-chat-off-by-default).
+
 All paths are absolute paths inside the vault. A path outside the vault is refused with the code `PATH_OUTSIDE_VAULT`, and nothing is read or written. That covers a path that simply points elsewhere, one that climbs out with `..`, one that reaches a sibling directory whose name merely starts with the vault's own, and one that resolves out through a symlink — including the case where the symlink leads back inside, which is checked at the destination of every write. On Windows, names that Windows would read as something else are refused with `PATH_WINDOWS_NAME`, see [troubleshooting](troubleshooting.md#a-path-is-refused). An error comes back as a normal tool result with `isError: true` and text starting with `Error: `.
 
-Every tool has a title and MCP annotations. `write_file`, `edit_file`, `move_file`, `copy_file` and `trash_file` are marked destructive; `create_directory` changes the vault but is not destructive; every other tool is marked read-only. A client can use these marks to decide whether to ask for confirmation before running a tool.
+Every tool has a title and MCP annotations. `write_file`, `edit_file`, `move_file`, `copy_file` and `trash_file` are marked destructive; `create_directory`, `save_attachments` and `create_upload_link` are not marked read-only and not destructive; every other tool is marked read-only. A client can use these marks to decide whether to ask for confirmation before running a tool.
 
 ## Reading
 
@@ -56,6 +58,14 @@ A file that fails gets an `ERROR:` line instead of stopping the batch. Files ins
 ### `read_media_file`
 
 `path`. Images (`.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.bmp`, `.svg`) and audio (`.mp3`, `.wav`, `.ogg`, `.flac`) come back base64-encoded with their MIME type. A PDF is refused with a pointer to `read_pdf_page` (one page as an image) and `read_pdf_text`.
+
+A JPEG or PNG over 1.5 MB, recognised by its content, not its extension, comes back as a reduced copy: a JPEG at most 2000 px on the long side (1400 px if that copy is still over 1.5 MB), never enlarged, followed by a line such as
+
+```text
+Reduced copy: 2000x1500 of 4032x3024, the file is 4718592 bytes. The file in the vault is unchanged.
+```
+
+Some clients cannot show a large picture at all: in the tests ChatGPT showed JPEGs up to 2.8 MB and failed at 4.1 MB. The copy is made with poppler's `pdftoppm`; without poppler, or when the picture cannot be reduced, the file is sent as it is. Other formats, such as HEIC, are not shown.
 
 ### `read_pdf_text`
 
@@ -219,6 +229,57 @@ No parameters. Returns the vault root.
 | `timeout_ms` | number | 5000 | max 30000 |
 
 Response fields, refusal codes and the handling of WAL databases are in [sqlite.md](sqlite.md).
+
+## Files from the chat (off by default)
+
+Two tools that bring files into the vault from outside. Each is offered only when it is turned on (`save_attachments`, `upload_links` in the [configuration](configuration.md#keys)). How to use them in a chat: [Files from the chat](files-from-chat.md).
+
+Both save the same way. The folder is checked first: it must be inside the vault, a directory or a path that does not exist yet below a directory, in a zone that takes new files, and not in a trash; it is created when the first file is saved. The extension follows the content for PNG, JPEG, GIF, WebP, HEIC and PDF: a missing one is added, and one of another of these types or `.bin` is replaced. An existing file is never overwritten, whatever the policy: the same bytes under the name count as already saved, other bytes are refused. A file name loses control characters, gets `_` in place of characters Windows cannot keep in a name, and is cut to 200 bytes; a name Windows reserves, such as CON, gets `_` in front.
+
+### `save_attachments` (off by default)
+
+| Parameter | Type | |
+|---|---|---|
+| `files` | array | required; 1–20 attached files, each with `download_url` and `file_id`, optionally `mime_type` and `file_name`; ChatGPT fills them in |
+| `directory` | string | required; the folder in the vault |
+| `names` | array of strings | file names in the order of `files`; `""` keeps the file's own name |
+
+Offered over HTTP and on stdio, never in the Claude Desktop extension. Downloads each file and saves it byte for byte. A file without a name in `names` or its own `file_name` is called `attachment-` with the time in UTC. All downloads of one call must end within 4 minutes; each file may be up to `max_attachment_bytes`. The rules for the download links are in [security](security.md#files-from-the-chat).
+
+One line per file:
+
+```text
+Saved: /vault/projects/garden/files/photo.webp · 182044 bytes · rev 9c0d4e21 · renamed from photo.jpg
+Already saved: /vault/projects/garden/files/plan.pdf · rev 3f9a1c07
+Not saved: notes.pdf - the link has expired or was refused (403) - attach the file again
+```
+
+`rev` is that of the saved file. When a file that is not saved is among them, the result is marked as an error; the other files are still saved. A saved WebP adds a line that ChatGPT may have compressed the picture, with the way to the original: an upload page when `create_upload_link` is offered, otherwise the `.bin` extension or a ZIP.
+
+A refusal before any download ends with `Nothing was downloaded.`: no files, more than 20, `names` longer than `files`, or a folder that cannot take files:
+
+```text
+Error: Refused - a part of the path /vault/notes.md/files is a file, so the folder cannot be created. Nothing was downloaded.
+```
+
+### `create_upload_link` (off by default)
+
+`directory` (required): the folder in the vault. Offered only over HTTP. Makes a link to an upload page for that folder, valid for 15 minutes and for up to 20 saved files. The folder is checked as for `save_attachments`, and nothing is created yet. The answer:
+
+```text
+Upload link for /vault/projects/garden/files, valid until 2026-12-17 10:30:00 UTC, up to 20 files:
+https://notes.example.com/upload/<64 hex characters>
+To send a file from a shell: curl -T FILE 'https://notes.example.com/upload/<64 hex characters>/'
+The chat does not see the upload: tell the user to come back and say when it is done, then check the folder with list_directory_with_sizes.
+```
+
+The link needs no token. `GET` on it serves the page; `PUT` on the link followed by `/` and a file name sends the raw bytes of one file. The name is percent-encoded UTF-8. A `PUT` is answered with JSON, the path relative to the vault:
+
+```json
+{"ok":true,"status":"saved","path":"projects/garden/files/plan.pdf","size":48213,"rev":"3f9a1c07"}
+```
+
+`status` is `"saved"` or `"already saved"`, and a `note` says when the extension was changed. Refusals carry `ok: false` and an `error`: 400 for a file name that cannot be used, 403 when the vault refuses the folder or the link has taken its files, 409 when another file has the name, 413 over `max_attachment_bytes`, 415 for a compressed body, 500 when the file could not be written. A wrong or expired link gets an empty 404. Where the link's address comes from: [The public address](files-from-chat.md#the-public-address).
 
 ## Close pairs
 

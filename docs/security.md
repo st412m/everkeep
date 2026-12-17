@@ -56,6 +56,43 @@ Within the vault and its policies, everything the assistant can do: read every f
 
 In the Home Assistant app the page runs in the same process on its own port, reachable only through Home Assistant ingress. It accepts connections from the Supervisor address `172.30.32.2` only, never through the token URL. Home Assistant shows its sidebar entry to administrators only but serves the page to any logged-in user who opens its address; the app option `policy_page_users` limits it to the listed users, and a forged second user header is refused.
 
+## Files from the chat
+
+Both features are off by default; see [Files from the chat](files-from-chat.md). They put files into the vault through the same checks as `write_file` for a new file: the vault boundary, read-only zones, marker names and the trash. They never overwrite a file, whatever the policy.
+
+### Downloads (`save_attachments`)
+
+With `save_attachments` on, Everkeep downloads the files a client names. A download link must:
+
+- start with `https://`, use the default port, and carry no user name, password or fragment;
+- name a host, not an IP address, without a trailing dot;
+- resolve only to public addresses. Private, loopback, link-local, carrier-grade NAT, reserved and multicast addresses are refused, for every address the name resolves to. Addresses in 198.18.0.0/15 are accepted: proxies with fake-IP DNS answer with them;
+- answer 200 at once. Redirects are not followed; any other status is a refusal;
+- send the file uncompressed, no larger than `max_attachment_bytes` (100 MB by default). The size is checked in the header and counted while the file arrives.
+
+All downloads of one call must end within 4 minutes. A download waits in `<state_dir>/incoming` and is removed there whether it is saved or not.
+
+Which hosts are allowed depends on who makes the call. In a call from ChatGPT, ChatGPT itself fills in the link from the attached file; the model sees only a string, and in our tests it could not point it elsewhere, and ChatGPT's storage hosts change without notice. So any host is accepted there. Everkeep recognises such a call by ChatGPT's own fields in the request (`openai/userAgent` and `openai/subject`). In a call from any other client the model writes the link itself, so the host must be one of ChatGPT's storage hosts (under oaiusercontent.com, and its Azure storage accounts under blob.core.windows.net) or one named in `attachment_hosts`.
+
+### Upload links (`create_upload_link`)
+
+A link is 32 random bytes. Everkeep keeps it in memory only, as its SHA-256, so a restart ends every link. It is not the Everkeep token and does not contain it, and the page needs no token.
+
+Whoever holds a link can, until it expires:
+
+- open the upload page, which shows the folder's path inside the vault, the time left and the files left;
+- add up to 20 files of at most `max_attachment_bytes` each to that folder.
+
+They cannot read, list, replace or remove anything, choose another folder, or reach the tools. A link lives 15 minutes; at most 50 live at once, and making another drops the oldest. A wrong or expired link gets an empty 404, like any wrong path. On a server listening on `127.0.0.1` the `Host` and `Origin` checks apply to the page as well.
+
+The page loads nothing from elsewhere and keeps nothing in the browser. It is sent with `no-store`, no referrer, a content security policy that allows only its own script and requests to its own address, and may not be shown inside a frame. The request log writes the path of an upload as `/upload/***`, and the log line of an upload carries its size and outcome only, never the link, a file name or a path.
+
+### What stays open
+
+- Anyone who has an upload link can add files to its folder until it expires: up to 20 files of `max_attachment_bytes`, 2 GB with the defaults. Treat a link like a short-lived key to that folder.
+- Accepting any host in ChatGPT's calls relies on ChatGPT filling in the link itself. If that changed, a model misled by a text could make Everkeep send a request to a public address of someone's choice. `save_attachments` is off by default, and ChatGPT asks for permission before it runs.
+- A client that has the token can mark its own call as ChatGPT's and so make Everkeep download from any public `https` host. Those downloads still follow every rule above and only end up in the vault; the token already allows writing there.
+
 ## What each part may do
 
 - `grep_files` runs in a worker thread that is stopped after 10 seconds, so a runaway regular expression cannot hang the server.
