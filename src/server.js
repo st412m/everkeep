@@ -840,7 +840,7 @@ const TOOLS = [
   {
     name: 'read_media_file',
     ...meta('Read media file', { readOnly: true, destructive: false, idempotent: true, openWorld: false }),
-    description: 'Read an image or audio file as base64 with its MIME type. Not for PDF: one page as an image is read_pdf_page, the text is read_pdf_text.',
+    description: 'Read an image or audio file as base64 with its MIME type. A JPEG or PNG over 1.5 MB is shown as a reduced copy. Not for PDF: one page as an image is read_pdf_page, the text is read_pdf_text.',
     inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }
   },
   {
@@ -1463,7 +1463,17 @@ async function callTool(name, args, { anyHost = false, request = null } = {}) {
       }
       const p = resolveSafe(args.path);
       const ext = path.extname(p.path).toLowerCase();
-      const data = fs.readFileSync(p.path).toString('base64');
+      const bytes = fs.readFileSync(p.path);
+      // A large JPEG or PNG, by content: a reduced copy (picture.js); null
+      // means the file is sent as it is.
+      const small = await require('./picture').reduce(bytes);
+      if (small) {
+        return [
+          { type: 'image', data: small.data.toString('base64'), mimeType: 'image/jpeg' },
+          { type: 'text', text: `Reduced copy: ${small.width}x${small.height} of ${small.srcWidth}x${small.srcHeight}, the file is ${bytes.length} bytes. The file in the vault is unchanged.` },
+        ];
+      }
+      const data = bytes.toString('base64');
       const mime = mimeType(ext);
       if (mime.startsWith('image/')) return [{ type: 'image', data, mimeType: mime }];
       if (mime.startsWith('audio/')) return [{ type: 'audio', data, mimeType: mime }];
