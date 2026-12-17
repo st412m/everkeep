@@ -12,6 +12,7 @@ const path = require('path');
 const S = require('../src/server.js');
 const SP = require('../src/safepath.js');
 const C = require('../src/oauth-clients.js');
+const A = require('../src/attachments.js');
 const { tmpDir, writeJson, CLI, isolatedEnv, symlinkSkip, POSIX_MODES } = require('./helpers.js');
 
 const V = tmpDir();
@@ -59,14 +60,17 @@ const srv = http.createServer((req, res) => {
 test.before(() => new Promise(r => srv.listen(0, '127.0.0.1', r)));
 test.after(() => { srv.closeAllConnections(); return new Promise(r => srv.close(r)); });
 
-S.setAttachmentTransport({
-  request: (u, opts, cb) => {
-    st.requests++;
-    const p = new URL(u);
-    return http.request(`http://${p.hostname}:${srv.address().port}${p.pathname}${p.search}`, opts, cb);
-  },
+// The host name is kept, so the lookup runs for it.
+const request = (u, opts, cb) => {
+  st.requests++;
+  const p = new URL(u);
+  return http.request(`http://${p.hostname}:${srv.address().port}${p.pathname}${p.search}`, opts, cb);
+};
+const TRANSPORT = {
+  request,
   lookup: C.guardedLookup({ resolve: (h, o, cb) => cb(null, [{ address: '127.0.0.1', family: 4 }]), isAllowed: () => true }),
-});
+};
+S.setAttachmentTransport(TRANSPORT);
 
 let n = 0;
 // A file served at a fresh key: { download_url, file_id, ...extra }.
@@ -91,7 +95,8 @@ const META = {
 };
 
 // One tools/call; the attachment log lines it wrote; incoming is empty after it.
-async function call(args, { modern = false, meta = {}, name = 'save_attachments' } = {}) {
+// rawMeta: params._meta as given, undefined leaves it out.
+async function call(args, { modern = false, meta = {}, name = 'save_attachments', ...opts } = {}) {
   const logs = [];
   const write = process.stderr.write;
   process.stderr.write = function (chunk, ...rest) {
@@ -101,7 +106,9 @@ async function call(args, { modern = false, meta = {}, name = 'save_attachments'
   };
   let r;
   try {
-    const params = { name, arguments: args, _meta: modern ? { ...META, ...meta } : meta };
+    const params = { name, arguments: args };
+    const m = 'rawMeta' in opts ? opts.rawMeta : modern ? { ...META, ...meta } : meta;
+    if (m !== undefined) params._meta = m;
     r = await S.handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
   } finally {
     process.stderr.write = write;
@@ -487,6 +494,114 @@ test('the deadline: the file in progress and the remaining ones fail with "timed
   assert.equal(r.isError, true);
   assert.deepEqual(r.text.split('\n'), ['Not saved: slow.png - timed out', 'Not saved: next.png - timed out']);
   assert.ok(!fs.existsSync(dir));
+});
+
+// ---- calls from ChatGPT -------------------------------------------------------
+
+const FOREIGN = 'cdn.foreign.test';
+const CHATGPT = { 'openai/userAgent': 'ChatGPT-User/1.0 SECRETAGENT', 'openai/subject': 'v1/SECRETSUBJECT' };
+
+// A file served as before, linked under another host name.
+function foreignFile(body, name, host = FOREIGN) {
+  const f = serve(body, { file_name: name });
+  return { ...f, download_url: f.download_url.replace(HOST, host) };
+}
+
+function assertNoMeta(r) {
+  for (const s of [r.text, ...r.logs]) {
+    for (const bad of ['SECRETAGENT', 'SECRETSUBJECT', 'ChatGPT-User']) assert.ok(!s.includes(bad), `${bad} in ${s}`);
+  }
+}
+
+test('ChatGPT calls: with openai/userAgent and openai/subject any public host is saved, in both protocol forms', async () => {
+  const dir = J('free', 'chatgpt');
+  for (const modern of [false, true]) {
+    const body = Buffer.from(`foreign ${modern}\n`);
+    const r = await call({ directory: dir, files: [foreignFile(body, `f-${modern}.txt`)] }, { modern, meta: CHATGPT });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.text, `Saved: ${path.join(dir, `f-${modern}.txt`)} · ${body.length} bytes · rev ${rev(body)}`);
+    assert.deepEqual(r.logs, [`everkeep: attachment: ${FOREIGN}, ${body.length} bytes, saved\n`]);
+    assertNoMeta(r);
+  }
+});
+
+test('ChatGPT calls: without both keys as non-empty strings the host list applies; no request is made', async () => {
+  const before = st.requests;
+  const refused = `host ${FOREIGN} is not allowed (add it to attachment_hosts if you trust it)`;
+  const cases = [
+    { rawMeta: { 'openai/userAgent': CHATGPT['openai/userAgent'] } },
+    { rawMeta: { 'openai/subject': CHATGPT['openai/subject'] } },
+    { rawMeta: { 'openai/userAgent': '', 'openai/subject': '' } },
+    { rawMeta: { 'openai/userAgent': CHATGPT['openai/userAgent'], 'openai/subject': '' } },
+    { rawMeta: { 'openai/userAgent': 1, 'openai/subject': CHATGPT['openai/subject'] } },
+    { rawMeta: { 'openai/userAgent': CHATGPT['openai/userAgent'], 'openai/subject': { id: 'x' } } },
+    { rawMeta: [CHATGPT] },
+    { rawMeta: undefined },
+    { rawMeta: null },
+    { modern: true, meta: { 'openai/userAgent': CHATGPT['openai/userAgent'] } },
+    // The keys inside the arguments do not count.
+    { rawMeta: undefined, argsExtra: { _meta: CHATGPT } },
+  ];
+  for (const { argsExtra = {}, ...opts } of cases) {
+    const r = await call({ directory: J('free', 'chatgpt-no'), files: [foreignFile(Buffer.from('x'), 'no.txt')], ...argsExtra }, opts);
+    const label = JSON.stringify({ ...opts, argsExtra });
+    assert.equal(r.isError, true, label);
+    assert.equal(r.text, `Not saved: no.txt - ${refused}`, label);
+    assertNoMeta(r);
+  }
+  assert.equal(st.requests, before);
+  assert.ok(!fs.existsSync(J('free', 'chatgpt-no')));
+
+  // A known host or attachment_hosts still works without the keys.
+  const body = Buffer.from('listed\n');
+  const r = await call({ directory: J('free', 'chatgpt-no'), files: [foreignFile(body, 'listed.txt', 'files.example.org')] }, { rawMeta: undefined });
+  assert.equal(r.isError, false, r.text);
+});
+
+test('ChatGPT calls: http, a port, an IP address, a trailing dot, a private address and a string are still refused', async () => {
+  const dir = J('free', 'chatgpt-refused');
+  const before = st.requests;
+  const f = foreignFile(Buffer.from('x'), 'r.txt');
+  const r = await call({
+    directory: dir,
+    files: [
+      { ...f, download_url: f.download_url.replace('https://', 'http://') },
+      { ...f, download_url: f.download_url.replace(FOREIGN, `${FOREIGN}:8443`) },
+      { ...f, download_url: f.download_url.replace(FOREIGN, '160.79.104.10') },
+      { ...f, download_url: f.download_url.replace(FOREIGN, `${FOREIGN}.`) },
+      f.download_url,
+    ],
+  }, { meta: CHATGPT });
+  assert.equal(r.isError, true);
+  const lines = r.text.split('\n');
+  assert.deepEqual(lines.slice(0, 4), [
+    'Not saved: r.txt - the link is not an https URL',
+    'Not saved: r.txt - the link must use the default https port',
+    'Not saved: r.txt - the link must name a host, not an IP address',
+    `Not saved: r.txt - host ${FOREIGN}. must not end in a dot`,
+  ]);
+  assert.equal(lines.length, 5);
+  assert.match(lines[4], new RegExp(`^Not saved: ${STAMP.source} - no file was passed - attach the file to the chat and try again$`));
+  assert.equal(st.requests, before, 'no request was made');
+  assertNoMeta(r);
+
+  // The address guard: a host that resolves to a private address. A name of
+  // its own, so no kept-alive socket from an earlier test is reused.
+  const PRIVATE = 'private.foreign.test';
+  S.setAttachmentTransport({
+    request,
+    lookup: C.guardedLookup({ resolve: (h, o, cb) => cb(null, [{ address: '192.168.1.1', family: 4 }]), isAllowed: A.attachmentAddress }), // scan-secrets:allow
+  });
+  let g;
+  try {
+    g = await call({ directory: dir, files: [foreignFile(Buffer.from('x'), 'g.txt', PRIVATE)] }, { modern: true, meta: CHATGPT });
+  } finally {
+    S.setAttachmentTransport(TRANSPORT);
+  }
+  assert.equal(g.isError, true);
+  assert.equal(g.text, `Not saved: g.txt - host ${PRIVATE} resolves to a non-public address`);
+  assert.ok(!fs.existsSync(dir));
+  assertNoMeta(g);
 });
 
 // ---- off, extension mode and the settings, through the CLI -------------------

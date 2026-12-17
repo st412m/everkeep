@@ -19,14 +19,16 @@ const TEMP_PREFIX = 'attachment-';
 const TEMP_NAME = /^attachment-[0-9a-f]{32}$/;
 
 const OAI_CONTENT = /^(?:[^.]+\.)*oaiusercontent\.com$/;
-const OAI_BLOB = /^oaisdmntpr[a-z]+\.blob\.core\.windows\.net$/;
+const OAI_BLOB = /^oaisdmntpr[a-z]+[0-9]?\.blob\.core\.windows\.net$/;
 
 // Fake-IP DNS answers of proxies.
 const FAKE_IP = new net.BlockList();
 FAKE_IP.addSubnet('198.18.0.0', 15, 'ipv4');
 
 // Null when `value` may be downloaded, else the reason. A reason holds at most the host.
-function urlProblem(value, extraHosts = []) {
+// anyHost: every host name is accepted instead of the known hosts and
+// `extraHosts`; the other rules stay.
+function urlProblem(value, extraHosts = [], { anyHost = false } = {}) {
   const notHttps = 'the link is not an https URL';
   if (typeof value !== 'string' || value.length > URL_MAX) return notHttps;
   let u;
@@ -37,6 +39,7 @@ function urlProblem(value, extraHosts = []) {
   if (u.port !== '') return 'the link must use the default https port';
   if (net.isIP(u.hostname.replace(/^\[|\]$/g, ''))) return 'the link must name a host, not an IP address';
   const host = u.hostname;
+  if (anyHost) return host.endsWith('.') ? `host ${host} must not end in a dot` : null;
   const extra = extraHosts.some(h => typeof h === 'string' && h.toLowerCase() === host);
   if (!host.endsWith('.') && (OAI_CONTENT.test(host) || OAI_BLOB.test(host) || extra)) return null;
   return `host ${host} is not allowed (add it to attachment_hosts if you trust it)`;
@@ -58,10 +61,11 @@ function errorCode(e) {
 // Downloads `url` into a new file in `dir`:
 // { ok: true, file, size, sha256, head, contentType } or { ok: false, reason, status? }.
 // The file is removed on any failure before the promise resolves.
-function download(url, { dir, maxBytes, signal, extraHosts = [], request = https.request, lookup = guardedLookup({ isAllowed: attachmentAddress }) } = {}) {
+// anyHost: as for urlProblem.
+function download(url, { dir, maxBytes, signal, extraHosts = [], anyHost = false, request = https.request, lookup = guardedLookup({ isAllowed: attachmentAddress }) } = {}) {
   if (typeof dir !== 'string' || dir === '') throw new TypeError('download: dir is required');
   if (typeof maxBytes !== 'number' || !(maxBytes >= 0)) throw new TypeError('download: maxBytes is required');
-  const problem = urlProblem(url, extraHosts);
+  const problem = urlProblem(url, extraHosts, { anyHost });
   if (problem !== null) return Promise.resolve({ ok: false, reason: problem });
   if (signal && signal.aborted) return Promise.resolve({ ok: false, reason: abortReason(signal) });
 

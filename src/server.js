@@ -1073,9 +1073,24 @@ async function sameContent(p, size, sha256) {
   return (await sha256OfFile(p.path)) === sha256;
 }
 
+// Whether a tools/call comes from ChatGPT: params._meta carries its own keys
+// openai/userAgent and openai/subject as non-empty strings.
+function fromChatGPT(params) {
+  const meta = isPlainObject(params) && isPlainObject(params._meta) ? params._meta : null;
+  const filled = k => typeof meta[k] === 'string' && meta[k] !== '';
+  return meta !== null && filled('openai/userAgent') && filled('openai/subject');
+}
+
 // Downloads each file into ATTACHMENTS.dir, then copies it into `directory`
 // under a name that is not taken. Returns { content, isError? }.
-async function saveAttachments(args) {
+// anyHost: the call comes from ChatGPT. There download_url is filled in by
+// ChatGPT from the attached file and the model only sees a string, so the
+// model cannot point the download elsewhere, and ChatGPT's storage hosts change
+// without notice: any host name is accepted. Elsewhere the model writes the URL
+// itself, so it must name a known host or one of attachment_hosts. Every other
+// rule applies to both: https, default port, no credentials or fragment, no IP
+// address, no trailing dot, no redirects, the address guard, size and time.
+async function saveAttachments(args, { anyHost = false } = {}) {
   const A = require('./attachments');
   const { files, directory, names } = args;
   if (!Array.isArray(files) || files.length < 1 || files.length > ATTACH_MAX_FILES)
@@ -1142,7 +1157,7 @@ async function saveAttachments(args) {
     }
 
     const d = await A.download(f.download_url, {
-      dir: ATTACHMENTS.dir, maxBytes: ATTACHMENTS.maxBytes, signal, extraHosts: ATTACHMENTS.hosts, ...ATTACH_TRANSPORT,
+      dir: ATTACHMENTS.dir, maxBytes: ATTACHMENTS.maxBytes, signal, extraHosts: ATTACHMENTS.hosts, anyHost, ...ATTACH_TRANSPORT,
     });
     if (!d.ok) { refuse(d.reason); continue; }
     size = d.size;
@@ -1208,10 +1223,10 @@ async function saveAttachments(args) {
 }
 
 // Returns the content blocks, or { content, isError } for a call that is
-// answered in parts.
-async function callTool(name, args) {
+// answered in parts. anyHost reaches save_attachments only.
+async function callTool(name, args, { anyHost = false } = {}) {
   if (!R) throw new Error('no vault is set (init() was not called)');
-  if (name === 'save_attachments' && ATTACHMENTS) return saveAttachments(args);
+  if (name === 'save_attachments' && ATTACHMENTS) return saveAttachments(args, { anyHost });
   // One memo per tool call: within a call the same marker is read once.
   const memo = new Map();
 
@@ -1827,7 +1842,7 @@ function rpcError(id, code, message, data) {
 
 async function toolResult(params) {
   try {
-    const out = await callTool(params && params.name, (params && params.arguments) || {});
+    const out = await callTool(params && params.name, (params && params.arguments) || {}, { anyHost: fromChatGPT(params) });
     // No structuredContent: the tools declare no outputSchema.
     return Array.isArray(out) ? { content: out } : out;
   } catch (e) {

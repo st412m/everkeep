@@ -72,10 +72,31 @@ test('urlProblem: allowed host forms', () => {
     URL_OK,
     'https://oaisdmntprdenmarkeast.blob.core.windows.net/x',
     'https://OAISDMNTPRNORTHEU.blob.core.windows.net/x',
+    'https://oaisdmntpreastus3.blob.core.windows.net/x',
+    'https://oaisdmntprwestus2.blob.core.windows.net/x',
+    'https://oaisdmntprukwest1.blob.core.windows.net/x',
+    'https://OAISDMNTPREASTUS3.BLOB.CORE.WINDOWS.NET/x',
     'https://oaiusercontent.com/' + 'a'.repeat(A.URL_MAX - 'https://oaiusercontent.com/'.length),
   ]) assert.equal(A.urlProblem(ok), null, ok.slice(0, 80));
   assert.equal(A.urlProblem('https://files.example.org/x?sig=1', ['Files.Example.org']), null);
   assert.equal(A.urlProblem('https://FILES.example.org/x', ['other.example', 'files.example.org']), null);
+});
+
+test('urlProblem with anyHost: any host name; every other rule stays', () => {
+  const any = { anyHost: true };
+  for (const ok of ['https://files.example.org/x?sig=1', 'https://cdn.somewhere.test/a/b', URL_OK, 'https://files.example.org:443/x'])
+    assert.equal(A.urlProblem(ok, [], any), null, ok);
+  assert.equal(A.urlProblem('https://files.example.org/x'), 'host files.example.org is not allowed (add it to attachment_hosts if you trust it)', 'off by default');
+  for (const [value, problem] of [
+    ['http://files.example.org/secretpath', 'the link is not an https URL'],
+    ['https://files.example.org:8443/secretpath', 'the link must use the default https port'],
+    ['https://u:p@files.example.org/secretpath', 'the link must not carry a user name or a password'], // scan-secrets:allow
+    ['https://files.example.org/secretpath#f', 'the link must not carry a fragment'],
+    ['https://160.79.104.10/secretpath', 'the link must name a host, not an IP address'],
+    ['https://[::1]/secretpath', 'the link must name a host, not an IP address'],
+    ['https://files.example.org./secretpath', 'host files.example.org. must not end in a dot'],
+    [{ toString: () => 'https://files.example.org/x' }, 'the link is not an https URL'],
+  ]) assert.equal(A.urlProblem(value, [], any), problem, String(value));
 });
 
 test('urlProblem: look-alikes and refused forms; a reason holds neither path nor query', () => {
@@ -85,7 +106,10 @@ test('urlProblem: look-alikes and refused forms; a reason holds neither path nor
     'oaiusercontent.com.evil.test',
     'x.oaisdmntprukwest.blob.core.windows.net',
     'oaisdmntpr.blob.core.windows.net',
-    'oaisdmntprukwest1.blob.core.windows.net',
+    'oaisdmntpr3.blob.core.windows.net',
+    'oaisdmntpreastus33.blob.core.windows.net',
+    'oaisdmntpreast3us.blob.core.windows.net',
+    'x.oaisdmntpreastus3.blob.core.windows.net',
     'oaisdmntprukwest.blob.core.windows.net.',
     'files.oaiusercontent.com.',
     'oaisdmntprukwest.blob.core.windows.net.evil.test',
@@ -405,7 +429,8 @@ test('sweep: a fresh file stays, an old one goes; the age is a parameter', async
   assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(fresh), path.basename(nine)].sort());
   assert.equal(await A.sweep(dir, 5 * 60 * 1000), 1);
   assert.deepEqual(fs.readdirSync(dir), [path.basename(fresh)]);
-  assert.equal(await A.sweep(dir, 0), 1);
+  fs.utimesSync(fresh, ago(1), ago(1));
+  assert.equal(await A.sweep(dir, 30 * 1000), 1);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
