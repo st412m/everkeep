@@ -48,17 +48,26 @@ let MAX_SCAN_BYTES = 1024 * 1024 * 1024;
 // for downloads in progress, the size limit and the extra allowed hosts.
 let ATTACHMENTS = null;
 
+// create_upload_link: null when off, else the link store of uploads.js
+// (createUploads). Offered over HTTP only.
+let UPLOADS = null;
+
 // Returns the resolver; its `root` is the branded vault root. policyMode is
 // policy_page.mode: refusals name the policy editor of that mode. docs: the
 // document settings for documents.js (stateDir for the cache, limits).
 // attachments: null, or { dir, maxBytes, hosts } to offer save_attachments.
-function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback, maxScanBytes, attachments = null } = {}) {
+// uploads: null, or the link store of uploads.js to offer create_upload_link
+// over HTTP.
+function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback, maxScanBytes, attachments = null, uploads = null } = {}) {
   if (R) throw new Error('the vault is already set for this process');
   if (attachments !== null && !(isPlainObject(attachments) && typeof attachments.dir === 'string' && attachments.dir !== '' &&
       Number.isInteger(attachments.maxBytes) && attachments.maxBytes > 0 &&
       Array.isArray(attachments.hosts) && attachments.hosts.every(h => typeof h === 'string')))
     throw new TypeError('init: attachments must be null or { dir, maxBytes, hosts }');
   if (attachments !== null) ATTACHMENTS = { dir: attachments.dir, maxBytes: attachments.maxBytes, hosts: [...attachments.hosts] };
+  if (uploads !== null && !(uploads && typeof uploads.create === 'function'))
+    throw new TypeError('init: uploads must be null or a link store from uploads.createUploads');
+  UPLOADS = uploads;
   P.setEditorMode(policyMode);
   DOCS.init(docs);
   if (textCharsetFallback) TEXT_CODEC = CS.singleByteCodec(textCharsetFallback);
@@ -1010,9 +1019,40 @@ const SAVE_ATTACHMENTS_TOOL = {
   _meta: { 'openai/fileParams': ['files'] },
 };
 
-// The tools of tools/list, in both protocol forms.
-function toolList() {
-  return ATTACHMENTS ? [...TOOLS, SAVE_ATTACHMENTS_TOOL] : TOOLS;
+// Offered only over HTTP, when init() got uploads.
+const UPLOAD_LINK_TOOL = {
+  name: 'create_upload_link',
+  ...meta('Create an upload link', { readOnly: false, destructive: false, idempotent: false, openWorld: false }),
+  description: 'Create a link to an upload page for one folder of the vault: 15 minutes, up to 20 files. Use it when the user asks for an upload page, wants to add files from a phone or computer, or needs original photos that the chat would compress; give the user the link. If you hold the file yourself and can send HTTP requests, send it to the link with curl instead. Call it only when the user has asked to save or add files, or has agreed. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      directory: { type: 'string', description: 'Folder in the vault; created when the first file is saved' },
+    },
+    required: ['directory'],
+    additionalProperties: false,
+  },
+};
+
+// save_attachments when create_upload_link is offered beside it: the
+// description also asks how to save a picture.
+const PICTURES_NOTE = 'Pictures: ChatGPT compresses most attached photos and PNG files before this tool gets them. Before saving a picture, ask once, in the same question as above if you are asking anyway: save the compressed copy as it is, or open an upload page for the original (create_upload_link). Do not ask when the user has already chosen, or when the file is not a picture.';
+const SAVE_ATTACHMENTS_WITH_UPLOADS_TOOL = {
+  ...SAVE_ATTACHMENTS_TOOL,
+  description: SAVE_ATTACHMENTS_TOOL.description.replace(' Folder:', ` ${PICTURES_NOTE} Folder:`),
+};
+
+// Whether create_upload_link is offered for a request: only over HTTP.
+function uploadsOffered(request) {
+  return UPLOADS !== null && !!request;
+}
+
+// The tools of tools/list, in both protocol forms. request: the HTTP request
+// that carries the call (see callTool), null on stdio.
+function toolList(request = null) {
+  const uploads = uploadsOffered(request);
+  if (!ATTACHMENTS) return uploads ? [...TOOLS, UPLOAD_LINK_TOOL] : TOOLS;
+  return uploads ? [...TOOLS, SAVE_ATTACHMENTS_WITH_UPLOADS_TOOL, UPLOAD_LINK_TOOL] : [...TOOLS, SAVE_ATTACHMENTS_TOOL];
 }
 
 // ---------------------------------------------------------------------------
@@ -1090,21 +1130,12 @@ function fromChatGPT(params) {
 // itself, so it must name a known host or one of attachment_hosts. Every other
 // rule applies to both: https, default port, no credentials or fragment, no IP
 // address, no trailing dot, no redirects, the address guard, size and time.
-async function saveAttachments(args, { anyHost = false } = {}) {
-  const A = require('./attachments');
-  const { files, directory, names } = args;
-  if (!Array.isArray(files) || files.length < 1 || files.length > ATTACH_MAX_FILES)
-    throw new Error(`files must be an array of 1 to ${ATTACH_MAX_FILES} attached files. Nothing was downloaded.`);
-  if (typeof directory !== 'string' || directory === '')
-    throw new Error('directory must be a non-empty string: the folder in the vault. Nothing was downloaded.');
-  if (names !== undefined && !(Array.isArray(names) && names.every(n => typeof n === 'string')))
-    throw new Error('names must be an array of strings. Nothing was downloaded.');
-  if (names !== undefined && names.length > files.length)
-    throw new Error(`names has ${names.length} entries for ${files.length} file(s). Nothing was downloaded.`);
-
-  // The folder is checked before any download; it is created only for a file
-  // that is saved.
-  const fileOnPath = () => new Error(`Refused - a part of the path ${directory} is a file, so the folder cannot be created. Nothing was downloaded.`);
+// The checks of a folder that files are going to be saved into, before
+// anything is done: inside the vault, a directory or missing below a
+// directory, a zone that takes new files, not the trash. Creates nothing.
+// Returns the verified path; `nothing` ends every refusal.
+function checkFolder(directory, nothing) {
+  const fileOnPath = () => new Error(`Refused - a part of the path ${directory} is a file, so the folder cannot be created. ${nothing}`);
   let dir;
   try { dir = resolveSafe(directory); }
   catch (e) {
@@ -1121,10 +1152,104 @@ async function saveAttachments(args, { anyHost = false } = {}) {
       throw e;
     }
     if (st.isDirectory()) break;
-    if (cur === dir.path) throw new Error(`Refused - ${dir.path} is not a directory. Nothing was downloaded.`);
+    if (cur === dir.path) throw new Error(`Refused - ${dir.path} is not a directory. ${nothing}`);
     throw fileOnPath();
   }
   guardNewFile(SP.child(dir, 'attachment'), new Map());
+  return dir;
+}
+
+// On POSIX: the mode a new file gets from write_file (0666 less the umask), for
+// a file that copyFile made with the 0600 of its source. Opened without
+// following a symlink. A failure leaves the file as it is.
+async function giveNewFileMode(target) {
+  if (process.platform === 'win32') return;
+  let handle;
+  try {
+    handle = await fs.promises.open(target.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    await handle.chmod(0o666 & ~process.umask());
+  } catch {
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
+}
+
+// Saves a received file into the folder `dir` (a verified path) under `name`;
+// shared by save_attachments and the upload page. `d` is { file, size, sha256,
+// head }: the file waiting in the incoming directory, its size, SHA-256 and
+// first bytes. The extension follows the content, the policy is read again,
+// an existing file is never overwritten, and d.file is removed in every case.
+// Returns { status, name, type, rev, target, reason, code }: status 'saved',
+// 'already' (the same bytes are there), 'taken' (other bytes are there),
+// 'refused' (reason: the vault's refusal) or 'failed' (code: the error code);
+// name is the final name; target and rel (relative to the vault) are set
+// unless refused.
+async function storeFile(dir, name, d) {
+  const A = require('./attachments');
+  try {
+    // The extension follows the content; it can push the name over the limit.
+    const type = A.typeOf(d.head);
+    const fixed = A.fixExtension(name, type);
+    const final = fixed === name ? name : A.cleanName(fixed, name);
+    const out = { name: final, type, rev: d.sha256.slice(0, 8) };
+
+    // The policy is read again: it may have changed since the folder check.
+    let target;
+    try {
+      target = resolveSafe(path.join(dir.path, final));
+      guardNewFile(target, new Map());
+    } catch (e) {
+      return { ...out, status: 'refused', reason: e.message.replace(/^Refused [-\u2014] /, '') };
+    }
+    out.target = target;
+    out.rel = path.relative(ALLOWED_DIR, target.path).split(path.sep).join('/');
+
+    // An existing file is never overwritten, in any policy. A file that
+    // appears between the check and the copy makes the copy fail with
+    // EEXIST, and the check runs again.
+    let outcome = null;
+    try {
+      for (let attempt = 0; outcome === null; attempt++) {
+        const same = await sameContent(target, d.size, d.sha256);
+        if (same !== null) { outcome = same ? 'already' : 'taken'; break; }
+        await fs.promises.mkdir(parentDir(target).path, { recursive: true });
+        try {
+          await fs.promises.copyFile(d.file, target.path, fs.constants.COPYFILE_EXCL);
+          outcome = 'saved';
+        } catch (e) {
+          if (e.code === 'EEXIST' && attempt < 2) continue;
+          // With COPYFILE_EXCL anything at the target now was made by this copy.
+          if (e.code !== 'EEXIST') await fs.promises.unlink(target.path).catch(() => {});
+          throw e;
+        }
+      }
+    } catch (e) {
+      return { ...out, status: 'failed', code: e.code || 'unknown error' };
+    }
+    if (outcome === 'saved') await giveNewFileMode(target);
+    return { ...out, status: outcome };
+  } finally {
+    await fs.promises.unlink(d.file).catch(() => {});
+  }
+}
+
+// uploads: create_upload_link is offered for this request; the WebP line then
+// points to it.
+async function saveAttachments(args, { anyHost = false, uploads = false } = {}) {
+  const A = require('./attachments');
+  const { files, directory, names } = args;
+  if (!Array.isArray(files) || files.length < 1 || files.length > ATTACH_MAX_FILES)
+    throw new Error(`files must be an array of 1 to ${ATTACH_MAX_FILES} attached files. Nothing was downloaded.`);
+  if (typeof directory !== 'string' || directory === '')
+    throw new Error('directory must be a non-empty string: the folder in the vault. Nothing was downloaded.');
+  if (names !== undefined && !(Array.isArray(names) && names.every(n => typeof n === 'string')))
+    throw new Error('names must be an array of strings. Nothing was downloaded.');
+  if (names !== undefined && names.length > files.length)
+    throw new Error(`names has ${names.length} entries for ${files.length} file(s). Nothing was downloaded.`);
+
+  // The folder is checked before any download; it is created only for a file
+  // that is saved.
+  const dir = checkFolder(directory, 'Nothing was downloaded.');
 
   const signal = AbortSignal.timeout(ATTACH_DEADLINE_MS);
   const stamp = new Date().toISOString().replace(/\.\d+Z$/, 'Z').replace(/:/g, '');
@@ -1161,72 +1286,61 @@ async function saveAttachments(args, { anyHost = false } = {}) {
     });
     if (!d.ok) { refuse(d.reason); continue; }
     size = d.size;
-    try {
-      // The extension follows the content; it can push the name over the limit.
-      const type = A.typeOf(d.head);
-      const fixed = A.fixExtension(name, type);
-      const final = fixed === name ? name : A.cleanName(fixed, name);
-      shown = final;
-      const rev = d.sha256.slice(0, 8);
-
-      // The policy is read again: it may have changed during the download.
-      let target;
-      try {
-        target = resolveSafe(path.join(dir.path, final));
-        guardNewFile(target, new Map());
-      } catch (e) {
-        refuse(e.message.replace(/^Refused [-\u2014] /, ''), 'the vault refused the target');
-        continue;
-      }
-
-      // An existing file is never overwritten, in any policy. A file that
-      // appears between the check and the copy makes the copy fail with
-      // EEXIST, and the check runs again.
-      let outcome = null;
-      try {
-        for (let attempt = 0; outcome === null; attempt++) {
-          const same = await sameContent(target, d.size, d.sha256);
-          if (same !== null) { outcome = same ? 'already' : 'taken'; break; }
-          await fs.promises.mkdir(parentDir(target).path, { recursive: true });
-          try {
-            await fs.promises.copyFile(d.file, target.path, fs.constants.COPYFILE_EXCL);
-            outcome = 'saved';
-          } catch (e) {
-            if (e.code === 'EEXIST' && attempt < 2) continue;
-            // With COPYFILE_EXCL anything at the target now was made by this copy.
-            if (e.code !== 'EEXIST') await fs.promises.unlink(target.path).catch(() => {});
-            throw e;
-          }
-        }
-      } catch (e) {
-        refuse(`could not write the file (${e.code || 'unknown error'})`);
-        continue;
-      }
-
-      if (outcome === 'taken') {
-        refuse(`${target.path} already exists with other content - nothing was overwritten; pass names to choose another name`, 'the name is taken by another file');
-      } else if (outcome === 'already') {
-        lines.push(`Already saved: ${target.path} · rev ${rev}`);
-        attachmentLog(host, size, 'already saved');
-      } else {
-        lines.push(`Saved: ${target.path} · ${size} bytes · rev ${rev}${final !== name ? ` · renamed from ${name}` : ''}`);
-        attachmentLog(host, size, 'saved');
-        if (type === 'webp') webp = true;
-      }
-    } finally {
-      await fs.promises.unlink(d.file).catch(() => {});
+    const r = await storeFile(dir, name, d);
+    shown = r.name;
+    if (r.status === 'refused') {
+      refuse(r.reason, 'the vault refused the target');
+    } else if (r.status === 'failed') {
+      refuse(`could not write the file (${r.code})`);
+    } else if (r.status === 'taken') {
+      refuse(`${r.target.path} already exists with other content - nothing was overwritten; pass names to choose another name`, 'the name is taken by another file');
+    } else if (r.status === 'already') {
+      lines.push(`Already saved: ${r.target.path} · rev ${r.rev}`);
+      attachmentLog(host, size, 'already saved');
+    } else {
+      lines.push(`Saved: ${r.target.path} · ${size} bytes · rev ${r.rev}${r.name !== name ? ` · renamed from ${name}` : ''}`);
+      attachmentLog(host, size, 'saved');
+      if (r.type === 'webp') webp = true;
     }
   }
-  if (webp) lines.push('WebP: ChatGPT may have compressed this picture before passing it on. To keep the original, change its extension to .bin before attaching it, or attach it in a ZIP.');
+  if (webp) lines.push(uploads
+    ? 'WebP: ChatGPT may have compressed this picture before passing it on. For the original, offer the user an upload page (create_upload_link).'
+    : 'WebP: ChatGPT may have compressed this picture before passing it on. To keep the original, change its extension to .bin before attaching it, or attach it in a ZIP.');
   const content = [{ type: 'text', text: lines.join('\n') }];
   return failed ? { content, isError: true } : { content };
 }
 
+// ---------------------------------------------------------------------------
+// create_upload_link
+// ---------------------------------------------------------------------------
+
+// A link for the folder `directory`; the folder is checked as for
+// save_attachments and nothing is created. request: { host, forwardedProto }
+// of the HTTP request that carries the call, for the address when no public
+// address is configured.
+function createUploadLink(args, request) {
+  const { directory } = args;
+  if (typeof directory !== 'string' || directory === '')
+    throw new Error('directory must be a non-empty string: the folder in the vault. No link was made.');
+  const dir = checkFolder(directory, 'No link was made.');
+  const rel = path.relative(ALLOWED_DIR, dir.path).split(path.sep).join('/');
+  const link = UPLOADS.create(dir, rel, request);
+  const until = new Date(link.expires).toISOString().replace(/\.\d+Z$/, '').replace('T', ' ');
+  return [{ type: 'text', text: [
+    `Upload link for ${dir.path}, valid until ${until} UTC, up to ${link.maxFiles} files:`,
+    link.url,
+    `To send a file from a shell: curl -T FILE '${link.url}/'`,
+  ].join('\n') }];
+}
+
 // Returns the content blocks, or { content, isError } for a call that is
-// answered in parts. anyHost reaches save_attachments only.
-async function callTool(name, args, { anyHost = false } = {}) {
+// answered in parts. anyHost reaches save_attachments only. request: the HTTP
+// request that carries the call ({ host, forwardedProto }), null on stdio;
+// create_upload_link exists only with it.
+async function callTool(name, args, { anyHost = false, request = null } = {}) {
   if (!R) throw new Error('no vault is set (init() was not called)');
-  if (name === 'save_attachments' && ATTACHMENTS) return saveAttachments(args, { anyHost });
+  if (name === 'save_attachments' && ATTACHMENTS) return saveAttachments(args, { anyHost, uploads: uploadsOffered(request) });
+  if (name === 'create_upload_link' && uploadsOffered(request)) return createUploadLink(args, request);
   // One memo per tool call: within a call the same marker is read once.
   const memo = new Map();
 
@@ -1840,9 +1954,9 @@ function rpcError(id, code, message, data) {
   return { jsonrpc: '2.0', id: id === undefined ? null : id, error: { code, message, ...(data !== undefined ? { data } : {}) } };
 }
 
-async function toolResult(params) {
+async function toolResult(params, request) {
   try {
-    const out = await callTool(params && params.name, (params && params.arguments) || {}, { anyHost: fromChatGPT(params) });
+    const out = await callTool(params && params.name, (params && params.arguments) || {}, { anyHost: fromChatGPT(params), request });
     // No structuredContent: the tools declare no outputSchema.
     return Array.isArray(out) ? { content: out } : out;
   } catch (e) {
@@ -1854,7 +1968,8 @@ async function toolResult(params) {
 // -32602, a version this server does not speak -32022 with the supported list,
 // a method this revision does not have (ping, initialize, resources/list, …)
 // -32601. tools/list and server/discover are fresh for 0 ms and private.
-async function handleModernRequest(body) {
+// request: see handleMcpRequest.
+async function handleModernRequest(body, request = null) {
   const { id, method, params } = body;
   if (id === undefined && typeof method === 'string') return null;
 
@@ -1872,19 +1987,21 @@ async function handleModernRequest(body) {
   } });
   if (method === 'server/discover')
     return ok({ supportedVersions: MODERN_PROTOCOL_VERSIONS, capabilities: { tools: {} }, instructions: serverInstructions(), ttlMs: 0, cacheScope: 'private' });
-  if (method === 'tools/list') return ok({ tools: toolList(), ttlMs: 0, cacheScope: 'private' });
-  if (method === 'tools/call') return ok(await toolResult(params));
+  if (method === 'tools/list') return ok({ tools: toolList(request), ttlMs: 0, cacheScope: 'private' });
+  if (method === 'tools/call') return ok(await toolResult(params, request));
   return rpcError(id, -32601, `Method not found: ${method}`);
 }
 
-async function handleMcpRequest(body) {
+// request: { host, forwardedProto } of the HTTP request that carries `body`,
+// given by http.js for this one request; null on stdio.
+async function handleMcpRequest(body, request = null) {
   if (!body || typeof body !== 'object' || Array.isArray(body))
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: each request must be a JSON object' } };
   const { id, method, params } = body;
 
   // A notification (no id) is never answered, in either revision.
   if (id === undefined && typeof method === 'string') return null;
-  if (isModernRequest(body)) return handleModernRequest(body);
+  if (isModernRequest(body)) return handleModernRequest(body, request);
 
   if (method === 'initialize') {
     return { jsonrpc: '2.0', id, result: {
@@ -1896,11 +2013,11 @@ async function handleMcpRequest(body) {
   }
 
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
-  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: toolList() } };
+  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: toolList(request) } };
   if (method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: [] } };
   if (method === 'prompts/list') return { jsonrpc: '2.0', id, result: { prompts: [] } };
   if (method === 'roots/list') return { jsonrpc: '2.0', id, result: { roots: [{ uri: `file://${ALLOWED_DIR}`, name: 'VAULT' }] } };
-  if (method === 'tools/call') return { jsonrpc: '2.0', id, result: await toolResult(params) };
+  if (method === 'tools/call') return { jsonrpc: '2.0', id, result: await toolResult(params, request) };
 
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
 }
@@ -1919,7 +2036,9 @@ if (GREP_WORKER) {
 module.exports = {
   init, TOOLS, handleMcpRequest,
   negotiateProtocolVersion, LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSIONS,
-  isModernRequest, metaVersion, handleModernRequest, serverInstructions,
+  isModernRequest, metaVersion, handleModernRequest, serverInstructions, storeFile,
+  // The vault as init() resolved it.
+  vaultPath: () => ALLOWED_DIR,
   // Tests only: the share of the grep time spent extracting documents.
   setGrepDocBudget(ms) { GREP_DOC_BUDGET_MS = ms; },
   // Tests only: the grep wall-clock cap.

@@ -111,7 +111,8 @@ async function serveCommand(rest) {
   const S = require('./server');
   const H = require('./http');
   const attachments = attachmentsOf(s);
-  const R = S.init(vault, { policyMode: s.policy_page.mode, docs: docsOf(s), textCharsetFallback: s.text_charset_fallback, maxScanBytes: s.max_scan_bytes, attachments });
+  const uploads = uploadsOf(s);
+  const R = S.init(vault, { policyMode: s.policy_page.mode, docs: docsOf(s), textCharsetFallback: s.text_charset_fallback, maxScanBytes: s.max_scan_bytes, attachments, uploads });
   warnMissingVault(vault);
 
   const tokenPage = s.policy_page.mode === 'token';
@@ -133,7 +134,7 @@ async function serveCommand(rest) {
   try {
     ({ server, localGuards } = await H.startHttp({
       port: s.port, host: s.host, token: tok.token, allowedHosts: s.allowed_hosts, logRequests: s.log_requests, legacyToken: tok.legacy,
-      maxBodyBytes: require('./body').bodyLimit(s.max_text_bytes), policyPage, oauth,
+      maxBodyBytes: require('./body').bodyLimit(s.max_text_bytes), policyPage, oauth, uploads,
     }));
   } catch (e) {
     say(`cannot listen on ${s.host}:${s.port} (${e.code || e.message})`);
@@ -169,6 +170,7 @@ async function serveCommand(rest) {
   if (oauth)
     lines.push(`everkeep: oauth: on, resource ${oauth.info.resource}, issuer ${oauth.info.issuer}, sign-ins ${oauth.store.grantCount()}${s.oauth.private_path ? '' : ', private path off'}${s.oauth.cimd !== false ? '' : ', cimd off'}`);
   if (attachments) lines.push(`everkeep: ${attachmentsLine(s, loaded.sources)}`);
+  if (uploads) lines.push(`everkeep: ${uploadsLine(s, loaded.sources)}`);
   if (tokenPage) lines.push(`everkeep: policy page: ${PAGE_PATH_NOTE}`);
   if (!localGuards && hosts.length)
     lines.push('everkeep: note: allowed_hosts is not used on a non-local bind (there are no Host/Origin checks to relax)');
@@ -207,15 +209,40 @@ function docsOf(s) {
   return { stateDir: s.state_dir, maxDocBytes: s.max_doc_bytes, maxTextBytes: s.max_text_bytes, extractTimeoutS: s.extract_timeout_s, cacheMaxMb: s.cache_max_mb };
 }
 
-// save_attachments for server.init: null when off, else the download directory
-// <state_dir>/incoming (created with mode 0700, swept once in the background),
-// the size limit and the extra hosts.
-function attachmentsOf(s) {
-  if (!s.save_attachments) return null;
+// <state_dir>/incoming, where downloads and uploads wait: created with mode
+// 0700 and swept once in the background, on the first call only.
+let INCOMING = null;
+function incomingDir(s) {
+  if (INCOMING) return INCOMING;
   const dir = path.join(s.state_dir, 'incoming');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   require('./attachments').sweep(dir).catch(e => say(`attachments: sweep of ${dir} failed (${e.code || e.message})`));
-  return { dir, maxBytes: s.max_attachment_bytes, hosts: s.attachment_hosts };
+  INCOMING = dir;
+  return dir;
+}
+
+// save_attachments for server.init: null when off, else the download
+// directory, the size limit and the extra hosts.
+function attachmentsOf(s) {
+  if (!s.save_attachments) return null;
+  return { dir: incomingDir(s), maxBytes: s.max_attachment_bytes, hosts: s.attachment_hosts };
+}
+
+// create_upload_link for server.init and the HTTP server: null when off, else
+// the link store over the incoming directory.
+function uploadsOf(s) {
+  if (!s.upload_links) return null;
+  return require('./uploads').createUploads({
+    dir: incomingDir(s), maxBytes: s.max_attachment_bytes,
+    publicUrl: s.upload_public_url || null, oauthUrl: s.oauth ? s.oauth.public_url : null,
+  });
+}
+
+// The upload_links line of check-config and of the start lines.
+function uploadsLine(s, src) {
+  if (!s.upload_links) return 'upload_links: off';
+  const address = s.upload_public_url || (s.oauth ? s.oauth.public_url.replace(/\/mcp$/, '') : 'from the request');
+  return `upload_links: on (${src.upload_links}), public address ${address}`;
 }
 
 // The save_attachments line of check-config and of the start lines.
@@ -385,6 +412,7 @@ async function checkConfigCommand(rest) {
   if (!s.oauth) out.push('oauth: off');
   else out.push(`oauth: on (${src.oauth}), resource ${s.oauth.public_url}, issuer ${require('./oauth').describe(s.oauth.public_url).issuer}, private path ${s.oauth.private_path ? 'on' : 'off'}${s.oauth.cimd !== false ? '' : ', cimd off'}`);
   out.push(attachmentsLine(s, src));
+  out.push(uploadsLine(s, src));
 
   const T = require('./token');
   try {

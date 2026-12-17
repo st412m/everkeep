@@ -75,6 +75,7 @@ test('defaults', () => {
     text_charset_fallback: 'windows-1251',
     policy_page: { mode: 'token' }, allowed_hosts: [],
     save_attachments: false, attachment_hosts: [], max_attachment_bytes: 104857600,
+    upload_links: false,
     state_dir: path.join(s.home, '.local', 'state', 'everkeep'),
   });
   assert.equal(r.sources.save_attachments, 'default');
@@ -211,7 +212,7 @@ test('everkeep.example.json is a valid config with every key but state_dir at it
   const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'everkeep.example.json'), 'utf8'));
   assert.doesNotThrow(() => C.parseConfig(raw, 'everkeep.example.json'));
   for (const [k, v] of Object.entries(C.DEFAULTS)) assert.deepEqual(raw[k], v, k);
-  assert.deepEqual(Object.keys(raw).sort(), ['$comment', 'allowed_hosts', 'attachment_hosts', 'cache_max_mb', 'extract_timeout_s', 'host', 'log_requests', 'max_attachment_bytes', 'max_doc_bytes', 'max_scan_bytes', 'max_text_bytes', 'policy_page', 'port', 'save_attachments', 'text_charset_fallback', 'vault']);
+  assert.deepEqual(Object.keys(raw).sort(), ['$comment', 'allowed_hosts', 'attachment_hosts', 'cache_max_mb', 'extract_timeout_s', 'host', 'log_requests', 'max_attachment_bytes', 'max_doc_bytes', 'max_scan_bytes', 'max_text_bytes', 'policy_page', 'port', 'save_attachments', 'text_charset_fallback', 'upload_links', 'vault']);
 });
 
 // ---- save_attachments ----

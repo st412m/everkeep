@@ -9,7 +9,8 @@
     "text_charset_fallback: a single-byte charset with all 256 bytes defined (windows-1251, koi8-r, windows-1252, ...) for plain text that is not valid UTF-8: such a file is read in it and edits are written back in it; a character it cannot store refuses the edit. New files are always UTF-8.",
     "max_scan_bytes: the largest plain-text file read in chunks (grep_files, a range, head, tail, get_file_info); max_text_bytes: the most text held at once (a whole read, an edit, one answer) and the most text extracted from one document.",
     "oauth: off unless oauth.public_url is set (or env EVERKEEP_OAUTH_PUBLIC_URL), so it is not below. Keys: public_url (https://.../mcp), private_path (default true; false turns the secret path off), cimd (default true; env EVERKEEP_OAUTH_CIMD). See docs/oauth.md.",
-    "save_attachments: the tool that saves files attached in ChatGPT into the vault, off by default (env EVERKEEP_SAVE_ATTACHMENTS); attachment_hosts: extra exact host names to download from; max_attachment_bytes: the largest file. Downloads wait in <state_dir>/incoming."
+    "save_attachments: the tool that saves files attached in ChatGPT into the vault, off by default (env EVERKEEP_SAVE_ATTACHMENTS); attachment_hosts: extra exact host names to download from; max_attachment_bytes: the largest file. Downloads wait in <state_dir>/incoming.",
+    "upload_links: the tool create_upload_link (HTTP only), off by default (env EVERKEEP_UPLOAD_LINKS): a link to an upload page for one folder, 15 minutes, up to 20 files of at most max_attachment_bytes. upload_public_url: the public address the links start with, without /mcp (https://notes.example.com); no default: without it the links take oauth.public_url without /mcp, else the Host of the request."
   ],
   "vault": "/srv/notes",
   "port": 3100,
@@ -25,5 +26,6 @@
   "policy_page": { "mode": "token" },
   "save_attachments": false,
   "attachment_hosts": [],
-  "max_attachment_bytes": 104857600
+  "max_attachment_bytes": 104857600,
+  "upload_links": false
 }

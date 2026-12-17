@@ -31,13 +31,14 @@ const DEFAULTS = {
   save_attachments: false,
   attachment_hosts: [],
   max_attachment_bytes: 100 * MB,
+  upload_links: false,
 };
 
 const PAGE_DEFAULTS = { port: 3101, users: [] };
 
 const KEYS = new Set(['$comment', 'vault', 'port', 'host', 'log_requests', 'max_doc_bytes', 'max_text_bytes',
   'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir', 'oauth',
-  'save_attachments', 'attachment_hosts', 'max_attachment_bytes']);
+  'save_attachments', 'attachment_hosts', 'max_attachment_bytes', 'upload_links', 'upload_public_url']);
 
 class ConfigError extends Error {
   constructor(message) {
@@ -102,6 +103,23 @@ function oauthUrlProblem(value) {
   return null;
 }
 
+// null when value is a valid upload_public_url, else the problem (for "<name> ...").
+// The rules of oauth.public_url, but the address ends where /mcp would start.
+function uploadUrlProblem(value) {
+  let u;
+  try { u = typeof value === 'string' ? new URL(value) : null; } catch { u = null; }
+  if (!u) return 'must be a URL like https://notes.example.com';
+  if (u.username || u.password || u.search || u.hash) return 'must not carry a user name, a password, a query or a fragment';
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && OAUTH_LOCAL_HOSTS.includes(u.hostname)))
+    return 'must start with https:// (http:// only for localhost)';
+  const prefix = u.pathname.replace(/\/$/, '');
+  if (prefix !== '' && !OAUTH_PREFIX.test(prefix))
+    return 'must be the public address of the server, optionally followed by plain path segments (A-Z a-z 0-9 . _ ~ -)';
+  if (/\/mcp$/.test(prefix)) return 'must be the public address without /mcp';
+  if (u.href !== value && u.href !== value + '/') return `must be written as ${u.href.replace(/\/$/, '')}`;
+  return null;
+}
+
 // Validates the parsed file and returns its settings; defaults are not filled
 // in here.
 function parseConfig(raw, file) {
@@ -118,7 +136,7 @@ function parseConfig(raw, file) {
   }
   if (raw.port !== undefined && !isPort(raw.port)) problems.push('"port" must be an integer 0-65535');
   if (raw.host !== undefined && (typeof raw.host !== 'string' || !raw.host)) problems.push('"host" must be a non-empty string');
-  for (const k of ['log_requests', 'save_attachments']) {
+  for (const k of ['log_requests', 'save_attachments', 'upload_links']) {
     if (raw[k] !== undefined && typeof raw[k] !== 'boolean') problems.push(`"${k}" must be true or false`);
   }
   for (const k of ['max_doc_bytes', 'max_text_bytes', 'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'max_attachment_bytes']) {
@@ -144,6 +162,11 @@ function parseConfig(raw, file) {
       // check compares with that.
       if (!whys.some(Boolean)) raw.attachment_hosts = raw.attachment_hosts.map(h => new URL(`http://${h}`).hostname);
     }
+  }
+  if (raw.upload_public_url !== undefined) {
+    const why = uploadUrlProblem(raw.upload_public_url);
+    if (why) problems.push(`"upload_public_url" ${why}`);
+    else raw.upload_public_url = raw.upload_public_url.replace(/\/$/, '');
   }
   if (raw.policy_page !== undefined) {
     const pp = raw.policy_page;
@@ -254,6 +277,16 @@ function loadConfig({ env = process.env, cwd = process.cwd(), homedir = os.homed
     [file.save_attachments, fileSrc], [DEFAULTS.save_attachments, 'default']);
   pick('attachment_hosts', [file.attachment_hosts, fileSrc], [DEFAULTS.attachment_hosts, 'default']);
   pick('max_attachment_bytes', [file.max_attachment_bytes, fileSrc], [DEFAULTS.max_attachment_bytes, 'default']);
+  const envUpload = envValue(env, 'EVERKEEP_UPLOAD_LINKS');
+  if (envUpload !== undefined && envUpload !== 'true' && envUpload !== 'false')
+    throw new ConfigError('env EVERKEEP_UPLOAD_LINKS must be true or false');
+  pick('upload_links',
+    [envUpload !== undefined ? envUpload === 'true' : undefined, 'env EVERKEEP_UPLOAD_LINKS'],
+    [file.upload_links, fileSrc], [DEFAULTS.upload_links, 'default']);
+  if (file.upload_public_url !== undefined) {
+    settings.upload_public_url = file.upload_public_url;
+    sources.upload_public_url = fileSrc;
+  }
   const envOAuth = envValue(env, 'EVERKEEP_OAUTH_PUBLIC_URL');
   if (envOAuth !== undefined) {
     const problem = oauthUrlProblem(envOAuth);
@@ -335,5 +368,5 @@ function ensureStateDir(dir) {
 module.exports = {
   DEFAULTS, PAGE_DEFAULTS, ConfigError,
   parseConfig, configCandidates, loadConfig, requireVault, ensureStateDir, assertStateOutsideVault,
-  readConfigFile, oauthUrlProblem,
+  readConfigFile, oauthUrlProblem, uploadUrlProblem,
 };
