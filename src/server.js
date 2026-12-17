@@ -44,11 +44,21 @@ let TEXT_CODEC = CS.singleByteCodec(CS.DEFAULT_FALLBACK);
 // The largest plain-text file read in chunks.
 let MAX_SCAN_BYTES = 1024 * 1024 * 1024;
 
+// save_attachments: null when off, else { dir, maxBytes, hosts }: the directory
+// for downloads in progress, the size limit and the extra allowed hosts.
+let ATTACHMENTS = null;
+
 // Returns the resolver; its `root` is the branded vault root. policyMode is
 // policy_page.mode: refusals name the policy editor of that mode. docs: the
 // document settings for documents.js (stateDir for the cache, limits).
-function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback, maxScanBytes } = {}) {
+// attachments: null, or { dir, maxBytes, hosts } to offer save_attachments.
+function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback, maxScanBytes, attachments = null } = {}) {
   if (R) throw new Error('the vault is already set for this process');
+  if (attachments !== null && !(isPlainObject(attachments) && typeof attachments.dir === 'string' && attachments.dir !== '' &&
+      Number.isInteger(attachments.maxBytes) && attachments.maxBytes > 0 &&
+      Array.isArray(attachments.hosts) && attachments.hosts.every(h => typeof h === 'string')))
+    throw new TypeError('init: attachments must be null or { dir, maxBytes, hosts }');
+  if (attachments !== null) ATTACHMENTS = { dir: attachments.dir, maxBytes: attachments.maxBytes, hosts: [...attachments.hosts] };
   P.setEditorMode(policyMode);
   DOCS.init(docs);
   if (textCharsetFallback) TEXT_CODEC = CS.singleByteCodec(textCharsetFallback);
@@ -966,8 +976,242 @@ const TOOLS = [
   },
 ];
 
+// Offered only when init() got attachments; TOOLS is the list every client
+// sees otherwise.
+const SAVE_ATTACHMENTS_TOOL = {
+  name: 'save_attachments',
+  ...meta('Save attached files', { readOnly: false, destructive: false, idempotent: true, openWorld: true }),
+  description: 'Save files the user attached to the chat, or files you made, into the vault, byte for byte. Call it only when the user has asked to save or has agreed. If a file belongs to ongoing work and the user has not said whether to keep it, answer first, then ask once whether to save it, naming the folder. For a one-off file (a screenshot to explain, a picture to describe) neither save nor ask. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten: if the name is taken by another file, pass names to choose a different one.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      files: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 20,
+        items: {
+          type: 'object',
+          properties: {
+            download_url: { type: 'string' },
+            file_id: { type: 'string' },
+            mime_type: { type: 'string' },
+            file_name: { type: 'string' },
+          },
+          required: ['download_url', 'file_id'],
+          additionalProperties: false,
+        },
+      },
+      directory: { type: 'string', description: 'Folder in the vault; created when missing' },
+      names: { type: 'array', items: { type: 'string' }, description: 'File names in the order of files; "" keeps the original name' },
+    },
+    required: ['files', 'directory'],
+    additionalProperties: false,
+  },
+  _meta: { 'openai/fileParams': ['files'] },
+};
+
+// The tools of tools/list, in both protocol forms.
+function toolList() {
+  return ATTACHMENTS ? [...TOOLS, SAVE_ATTACHMENTS_TOOL] : TOOLS;
+}
+
+// ---------------------------------------------------------------------------
+// save_attachments
+// ---------------------------------------------------------------------------
+
+const ATTACH_MAX_FILES = 20;
+let ATTACH_DEADLINE_MS = 240000;
+// Tests only: request and lookup for download().
+let ATTACH_TRANSPORT = {};
+
+// One stderr line per file. Never the URL, a name, a vault path or _meta.
+function attachmentLog(host, size, outcome, reason) {
+  process.stderr.write(`everkeep: attachment: ${host}, ${size} bytes, ${outcome}${reason ? ` (${reason})` : ''}\n`);
+}
+
+// The host of an https URL, or "-".
+function attachmentHost(url) {
+  if (typeof url !== 'string') return '-';
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && u.hostname ? u.hostname : '-';
+  } catch { return '-'; }
+}
+
+// A client's name for an answer line: no control characters, at most 200 characters.
+function shownName(s) {
+  const t = String(s).replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+  return t.length > 200 ? t.slice(0, 200) + '...' : t;
+}
+
+// The gates of copy_file for a new file at p: marker names on the path, a
+// broken marker, a read-only zone, the trash. Returns the zone.
+function guardNewFile(p, memo) {
+  const zone = guardWrite(p, memo, 'written');
+  if (P.inTrash(realPathOf(p, zone), P.trashDirOf(zone.policy)))
+    throw new Error('Refused - files are not saved into the trash. Nothing was written.');
+  return zone;
+}
+
+function sha256OfFile(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    fs.createReadStream(file)
+      .on('error', reject)
+      .on('data', chunk => hash.update(chunk))
+      .on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+// What is at p: null when nothing, true when a plain file with these bytes,
+// false otherwise.
+async function sameContent(p, size, sha256) {
+  let st;
+  try { st = await fs.promises.lstat(p.path); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  if (!st.isFile() || st.size !== size) return false;
+  return (await sha256OfFile(p.path)) === sha256;
+}
+
+// Downloads each file into ATTACHMENTS.dir, then copies it into `directory`
+// under a name that is not taken. Returns { content, isError? }.
+async function saveAttachments(args) {
+  const A = require('./attachments');
+  const { files, directory, names } = args;
+  if (!Array.isArray(files) || files.length < 1 || files.length > ATTACH_MAX_FILES)
+    throw new Error(`files must be an array of 1 to ${ATTACH_MAX_FILES} attached files. Nothing was downloaded.`);
+  if (typeof directory !== 'string' || directory === '')
+    throw new Error('directory must be a non-empty string: the folder in the vault. Nothing was downloaded.');
+  if (names !== undefined && !(Array.isArray(names) && names.every(n => typeof n === 'string')))
+    throw new Error('names must be an array of strings. Nothing was downloaded.');
+  if (names !== undefined && names.length > files.length)
+    throw new Error(`names has ${names.length} entries for ${files.length} file(s). Nothing was downloaded.`);
+
+  // The folder is checked before any download; it is created only for a file
+  // that is saved.
+  const fileOnPath = () => new Error(`Refused - a part of the path ${directory} is a file, so the folder cannot be created. Nothing was downloaded.`);
+  let dir;
+  try { dir = resolveSafe(directory); }
+  catch (e) {
+    if (e.code === 'ENOTDIR') throw fileOnPath();
+    throw e;
+  }
+  // The folder, or its nearest existing ancestor, must be a directory. A path
+  // below a file is ENOENT on Windows, ENOTDIR elsewhere.
+  for (let cur = dir.path; ; cur = path.dirname(cur)) {
+    let st;
+    try { st = fs.statSync(cur); }
+    catch (e) {
+      if ((e.code === 'ENOENT' || e.code === 'ENOTDIR') && path.dirname(cur) !== cur) continue;
+      throw e;
+    }
+    if (st.isDirectory()) break;
+    if (cur === dir.path) throw new Error(`Refused - ${dir.path} is not a directory. Nothing was downloaded.`);
+    throw fileOnPath();
+  }
+  guardNewFile(SP.child(dir, 'attachment'), new Map());
+
+  const signal = AbortSignal.timeout(ATTACH_DEADLINE_MS);
+  const stamp = new Date().toISOString().replace(/\.\d+Z$/, 'Z').replace(/:/g, '');
+  const given = i => (names !== undefined && i < names.length && names[i] !== '' ? names[i] : null);
+  const ownName = f => (isPlainObject(f) && typeof f.file_name === 'string' && f.file_name !== '' ? f.file_name : null);
+  const passed = f => isPlainObject(f) && typeof f.download_url === 'string';
+  const unnamed = files.filter((f, i) => passed(f) && given(i) === null && ownName(f) === null).length;
+
+  const lines = [];
+  let failed = 0, webp = false;
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const host = passed(f) ? attachmentHost(f.download_url) : '-';
+    const fallback = `attachment-${stamp}${unnamed > 1 ? `-${i + 1}` : ''}`;
+    const wanted = given(i) !== null ? given(i) : ownName(f);
+    const name = A.cleanName(wanted, fallback);
+    let shown = name;
+    let size = 0;
+    const refuse = (reason, logReason = reason) => {
+      failed++;
+      lines.push(`Not saved: ${shown} - ${reason}`);
+      attachmentLog(host, size, 'refused', logReason);
+    };
+
+    if (!passed(f)) { refuse('no file was passed - attach the file to the chat and try again'); continue; }
+    if (given(i) !== null && /[\\/]/.test(given(i))) {
+      shown = shownName(given(i));
+      refuse('a name in names must not hold / or \\ - the folder goes in directory', 'the name holds a slash');
+      continue;
+    }
+
+    const d = await A.download(f.download_url, {
+      dir: ATTACHMENTS.dir, maxBytes: ATTACHMENTS.maxBytes, signal, extraHosts: ATTACHMENTS.hosts, ...ATTACH_TRANSPORT,
+    });
+    if (!d.ok) { refuse(d.reason); continue; }
+    size = d.size;
+    try {
+      // The extension follows the content; it can push the name over the limit.
+      const type = A.typeOf(d.head);
+      const fixed = A.fixExtension(name, type);
+      const final = fixed === name ? name : A.cleanName(fixed, name);
+      shown = final;
+      const rev = d.sha256.slice(0, 8);
+
+      // The policy is read again: it may have changed during the download.
+      let target;
+      try {
+        target = resolveSafe(path.join(dir.path, final));
+        guardNewFile(target, new Map());
+      } catch (e) {
+        refuse(e.message.replace(/^Refused [-\u2014] /, ''), 'the vault refused the target');
+        continue;
+      }
+
+      // An existing file is never overwritten, in any policy. A file that
+      // appears between the check and the copy makes the copy fail with
+      // EEXIST, and the check runs again.
+      let outcome = null;
+      try {
+        for (let attempt = 0; outcome === null; attempt++) {
+          const same = await sameContent(target, d.size, d.sha256);
+          if (same !== null) { outcome = same ? 'already' : 'taken'; break; }
+          await fs.promises.mkdir(parentDir(target).path, { recursive: true });
+          try {
+            await fs.promises.copyFile(d.file, target.path, fs.constants.COPYFILE_EXCL);
+            outcome = 'saved';
+          } catch (e) {
+            if (e.code === 'EEXIST' && attempt < 2) continue;
+            // With COPYFILE_EXCL anything at the target now was made by this copy.
+            if (e.code !== 'EEXIST') await fs.promises.unlink(target.path).catch(() => {});
+            throw e;
+          }
+        }
+      } catch (e) {
+        refuse(`could not write the file (${e.code || 'unknown error'})`);
+        continue;
+      }
+
+      if (outcome === 'taken') {
+        refuse(`${target.path} already exists with other content - nothing was overwritten; pass names to choose another name`, 'the name is taken by another file');
+      } else if (outcome === 'already') {
+        lines.push(`Already saved: ${target.path} · rev ${rev}`);
+        attachmentLog(host, size, 'already saved');
+      } else {
+        lines.push(`Saved: ${target.path} · ${size} bytes · rev ${rev}${final !== name ? ` · renamed from ${name}` : ''}`);
+        attachmentLog(host, size, 'saved');
+        if (type === 'webp') webp = true;
+      }
+    } finally {
+      await fs.promises.unlink(d.file).catch(() => {});
+    }
+  }
+  if (webp) lines.push('WebP: ChatGPT may have compressed this picture before passing it on. To keep the original, change its extension to .bin before attaching it, or attach it in a ZIP.');
+  const content = [{ type: 'text', text: lines.join('\n') }];
+  return failed ? { content, isError: true } : { content };
+}
+
+// Returns the content blocks, or { content, isError } for a call that is
+// answered in parts.
 async function callTool(name, args) {
   if (!R) throw new Error('no vault is set (init() was not called)');
+  if (name === 'save_attachments' && ATTACHMENTS) return saveAttachments(args);
   // One memo per tool call: within a call the same marker is read once.
   const memo = new Map();
 
@@ -1583,9 +1827,9 @@ function rpcError(id, code, message, data) {
 
 async function toolResult(params) {
   try {
-    const content = await callTool(params && params.name, (params && params.arguments) || {});
+    const out = await callTool(params && params.name, (params && params.arguments) || {});
     // No structuredContent: the tools declare no outputSchema.
-    return { content };
+    return Array.isArray(out) ? { content: out } : out;
   } catch (e) {
     return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
   }
@@ -1613,7 +1857,7 @@ async function handleModernRequest(body) {
   } });
   if (method === 'server/discover')
     return ok({ supportedVersions: MODERN_PROTOCOL_VERSIONS, capabilities: { tools: {} }, instructions: serverInstructions(), ttlMs: 0, cacheScope: 'private' });
-  if (method === 'tools/list') return ok({ tools: TOOLS, ttlMs: 0, cacheScope: 'private' });
+  if (method === 'tools/list') return ok({ tools: toolList(), ttlMs: 0, cacheScope: 'private' });
   if (method === 'tools/call') return ok(await toolResult(params));
   return rpcError(id, -32601, `Method not found: ${method}`);
 }
@@ -1637,7 +1881,7 @@ async function handleMcpRequest(body) {
   }
 
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
-  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: toolList() } };
   if (method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: [] } };
   if (method === 'prompts/list') return { jsonrpc: '2.0', id, result: { prompts: [] } };
   if (method === 'roots/list') return { jsonrpc: '2.0', id, result: { roots: [{ uri: `file://${ALLOWED_DIR}`, name: 'VAULT' }] } };
@@ -1665,4 +1909,8 @@ module.exports = {
   setGrepDocBudget(ms) { GREP_DOC_BUDGET_MS = ms; },
   // Tests only: the grep wall-clock cap.
   setGrepTimeout(ms) { GREP_TIMEOUT_MS = ms; },
+  // Tests only: request and lookup for the downloads of save_attachments.
+  setAttachmentTransport({ request, lookup } = {}) { ATTACH_TRANSPORT = { request, lookup }; },
+  // Tests only: the deadline of one save_attachments call.
+  setAttachmentDeadline(ms) { ATTACH_DEADLINE_MS = ms; },
 };

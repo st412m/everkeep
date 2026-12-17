@@ -168,8 +168,12 @@ function download(url, { dir, maxBytes, signal, extraHosts = [], request = https
   });
 }
 
-// Removes the plain files in `dir` that download() created; returns how many.
-async function sweep(dir) {
+const SWEEP_MIN_AGE_MS = 10 * 60 * 1000;
+
+// Removes the plain files in `dir` that download() created and whose mtime is
+// at least `minAgeMs` old; returns how many. Younger files may belong to a
+// download in progress in another process that shares the directory.
+async function sweep(dir, minAgeMs = SWEEP_MIN_AGE_MS) {
   let entries;
   try {
     entries = await fs.promises.readdir(dir, { withFileTypes: true });
@@ -180,8 +184,11 @@ async function sweep(dir) {
   let removed = 0;
   for (const entry of entries) {
     if (!entry.isFile() || !TEMP_NAME.test(entry.name)) continue;
+    const file = path.join(dir, entry.name);
     try {
-      await fs.promises.unlink(path.join(dir, entry.name));
+      const st = await fs.promises.lstat(file);
+      if (!st.isFile() || Date.now() - st.mtimeMs < minAgeMs) continue;
+      await fs.promises.unlink(file);
       removed++;
     } catch {}
   }
@@ -276,6 +283,6 @@ function cleanName(value, fallback) {
 }
 
 module.exports = {
-  URL_MAX, HEAD_BYTES, NAME_MAX_BYTES, TEMP_PREFIX,
+  URL_MAX, HEAD_BYTES, NAME_MAX_BYTES, TEMP_PREFIX, SWEEP_MIN_AGE_MS,
   urlProblem, attachmentAddress, download, sweep, typeOf, fixExtension, cleanName,
 };

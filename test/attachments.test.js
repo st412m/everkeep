@@ -368,7 +368,12 @@ test('sweep removes only its own plain files; a missing directory is not an erro
   const dir = tmpDir();
   const own = ['attachment-' + 'a'.repeat(32), 'attachment-' + crypto.randomBytes(16).toString('hex')];
   const foreign = ['attachment-abc', 'attachment-' + 'g'.repeat(32), 'attachment-' + 'a'.repeat(31),'attachment-' + 'a'.repeat(32) + '.png', 'notes.md'];
-  for (const name of [...own, ...foreign]) fs.writeFileSync(path.join(dir, name), 'x');
+  // Every file is an hour old: past the default age of 10 minutes.
+  const old = new Date(Date.now() - 3600 * 1000);
+  for (const name of [...own, ...foreign]) {
+    fs.writeFileSync(path.join(dir, name), 'x');
+    fs.utimesSync(path.join(dir, name), old, old);
+  }
   const subdir = 'attachment-' + 'b'.repeat(32);
   fs.mkdirSync(path.join(dir, subdir));
   fs.writeFileSync(path.join(dir, subdir, 'inner'), 'x');
@@ -383,6 +388,25 @@ test('sweep removes only its own plain files; a missing directory is not an erro
   assert.deepEqual(fs.readdirSync(dir).sort(), kept.sort());
   assert.equal(fs.readFileSync(path.join(dir, subdir, 'inner'), 'utf8'), 'x');
   assert.equal(await A.sweep(path.join(dir, 'missing')), 0);
+});
+
+test('sweep: a fresh file stays, an old one goes; the age is a parameter', async () => {
+  const dir = tmpDir();
+  assert.equal(A.SWEEP_MIN_AGE_MS, 10 * 60 * 1000);
+  const fresh = path.join(dir, 'attachment-' + 'd'.repeat(32));
+  const nine = path.join(dir, 'attachment-' + 'e'.repeat(32));
+  const eleven = path.join(dir, 'attachment-' + 'f'.repeat(32));
+  for (const f of [fresh, nine, eleven]) fs.writeFileSync(f, 'x');
+  const ago = min => new Date(Date.now() - min * 60 * 1000);
+  fs.utimesSync(nine, ago(9), ago(9));
+  fs.utimesSync(eleven, ago(11), ago(11));
+
+  assert.equal(await A.sweep(dir), 1);
+  assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(fresh), path.basename(nine)].sort());
+  assert.equal(await A.sweep(dir, 5 * 60 * 1000), 1);
+  assert.deepEqual(fs.readdirSync(dir), [path.basename(fresh)]);
+  assert.equal(await A.sweep(dir, 0), 1);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test('typeOf by the first bytes', () => {

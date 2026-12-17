@@ -8,7 +8,8 @@
     "policy_page: {\"mode\": \"token\"} (the Vault policies page at the connector path with /policies in place of /mcp), {\"mode\": \"off\"}, or {\"mode\": \"ha-ingress\", \"port\": 3101, \"users\": []} (the Home Assistant app only).",
     "text_charset_fallback: a single-byte charset with all 256 bytes defined (windows-1251, koi8-r, windows-1252, ...) for plain text that is not valid UTF-8: such a file is read in it and edits are written back in it; a character it cannot store refuses the edit. New files are always UTF-8.",
     "max_scan_bytes: the largest plain-text file read in chunks (grep_files, a range, head, tail, get_file_info); max_text_bytes: the most text held at once (a whole read, an edit, one answer) and the most text extracted from one document.",
-    "oauth: off unless oauth.public_url is set (or env EVERKEEP_OAUTH_PUBLIC_URL), so it is not below. Keys: public_url (https://.../mcp), private_path (default true; false turns the secret path off), cimd (default true; env EVERKEEP_OAUTH_CIMD). See docs/oauth.md."
+    "oauth: off unless oauth.public_url is set (or env EVERKEEP_OAUTH_PUBLIC_URL), so it is not below. Keys: public_url (https://.../mcp), private_path (default true; false turns the secret path off), cimd (default true; env EVERKEEP_OAUTH_CIMD). See docs/oauth.md.",
+    "save_attachments: the tool that saves files attached in ChatGPT into the vault, off by default (env EVERKEEP_SAVE_ATTACHMENTS); attachment_hosts: extra exact host names to download from; max_attachment_bytes: the largest file. Downloads wait in <state_dir>/incoming."
   ],
   "vault": "/srv/notes",
   "port": 3100,
@@ -21,5 +22,8 @@
   "extract_timeout_s": 60,
   "cache_max_mb": 512,
   "text_charset_fallback": "windows-1251",
-  "policy_page": { "mode": "token" }
+  "policy_page": { "mode": "token" },
+  "save_attachments": false,
+  "attachment_hosts": [],
+  "max_attachment_bytes": 104857600
 }

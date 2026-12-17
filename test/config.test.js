@@ -74,8 +74,10 @@ test('defaults', () => {
     max_doc_bytes: 52428800, max_text_bytes: 20971520, max_scan_bytes: 1073741824, extract_timeout_s: 60, cache_max_mb: 512,
     text_charset_fallback: 'windows-1251',
     policy_page: { mode: 'token' }, allowed_hosts: [],
+    save_attachments: false, attachment_hosts: [], max_attachment_bytes: 104857600,
     state_dir: path.join(s.home, '.local', 'state', 'everkeep'),
   });
+  assert.equal(r.sources.save_attachments, 'default');
   assert.equal(r.sources.state_dir, 'default');
 });
 
@@ -209,5 +211,59 @@ test('everkeep.example.json is a valid config with every key but state_dir at it
   const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'everkeep.example.json'), 'utf8'));
   assert.doesNotThrow(() => C.parseConfig(raw, 'everkeep.example.json'));
   for (const [k, v] of Object.entries(C.DEFAULTS)) assert.deepEqual(raw[k], v, k);
-  assert.deepEqual(Object.keys(raw).sort(), ['$comment', 'allowed_hosts', 'cache_max_mb', 'extract_timeout_s', 'host', 'log_requests', 'max_doc_bytes', 'max_scan_bytes', 'max_text_bytes', 'policy_page', 'port', 'text_charset_fallback', 'vault']);
+  assert.deepEqual(Object.keys(raw).sort(), ['$comment', 'allowed_hosts', 'attachment_hosts', 'cache_max_mb', 'extract_timeout_s', 'host', 'log_requests', 'max_attachment_bytes', 'max_doc_bytes', 'max_scan_bytes', 'max_text_bytes', 'policy_page', 'port', 'save_attachments', 'text_charset_fallback', 'vault']);
+});
+
+// ---- save_attachments ----
+
+test('save_attachments: from the file, env wins over it, anything but true or false in env is an error', () => {
+  const s = setup();
+  const on = writeJson(path.join(s.base, 'on.json'), { save_attachments: true });
+  const off = writeJson(path.join(s.base, 'off.json'), { save_attachments: false });
+  let r = C.loadConfig({ env: { EVERKEEP_CONFIG: on }, cwd: s.cwd, homedir: s.home });
+  assert.equal(r.settings.save_attachments, true);
+  assert.equal(r.sources.save_attachments, `config ${on}`);
+  r = C.loadConfig({ env: { EVERKEEP_CONFIG: on, EVERKEEP_SAVE_ATTACHMENTS: 'false' }, cwd: s.cwd, homedir: s.home });
+  assert.equal(r.settings.save_attachments, false);
+  assert.equal(r.sources.save_attachments, 'env EVERKEEP_SAVE_ATTACHMENTS');
+  r = C.loadConfig({ env: { EVERKEEP_CONFIG: off, EVERKEEP_SAVE_ATTACHMENTS: 'true' }, cwd: s.cwd, homedir: s.home });
+  assert.equal(r.settings.save_attachments, true);
+  r = C.loadConfig({ env: { EVERKEEP_SAVE_ATTACHMENTS: '' }, cwd: s.cwd, homedir: s.home });
+  assert.equal(r.sources.save_attachments, 'default', 'an empty variable counts as unset');
+  for (const v of ['1', 'yes', 'TRUE', 'on', ' true']) {
+    const e = errorOf(() => C.loadConfig({ env: { EVERKEEP_SAVE_ATTACHMENTS: v }, cwd: s.cwd, homedir: s.home }));
+    assert.equal(e.name, 'ConfigError');
+    assert.equal(e.message, 'env EVERKEEP_SAVE_ATTACHMENTS must be true or false', v);
+  }
+});
+
+test('attachment_hosts and max_attachment_bytes: checks, storage as URL.hostname writes it', () => {
+  const s = setup();
+  const cfg = writeJson(path.join(s.base, 'c.json'), { attachment_hosts: ['Files.Example.ORG', 'bücher.example'], max_attachment_bytes: 1000 });
+  const r = C.loadConfig({ env: { EVERKEEP_CONFIG: cfg }, cwd: s.cwd, homedir: s.home });
+  assert.deepEqual(r.settings.attachment_hosts, ['files.example.org', 'xn--bcher-kva.example']);
+  assert.equal(r.settings.max_attachment_bytes, 1000);
+  assert.equal(r.sources.attachment_hosts, `config ${cfg}`);
+  assert.equal(r.sources.max_attachment_bytes, `config ${cfg}`);
+
+  const bad = [
+    [{ save_attachments: 'yes' }, /"save_attachments" must be true or false/],
+    [{ save_attachments: 1 }, /"save_attachments" must be true or false/],
+    [{ max_attachment_bytes: 0 }, /"max_attachment_bytes" must be a positive integer/],
+    [{ max_attachment_bytes: 1.5 }, /"max_attachment_bytes" must be a positive integer/],
+    [{ max_attachment_bytes: '100' }, /"max_attachment_bytes" must be a positive integer/],
+    [{ attachment_hosts: 'files.example.org' }, /"attachment_hosts" must be an array of host names/],
+    [{ attachment_hosts: [''] }, /"attachment_hosts": every entry must be a non-empty string/],
+    [{ attachment_hosts: [5] }, /"attachment_hosts": every entry must be a non-empty string/],
+    [{ attachment_hosts: ['https://files.example.org'] }, /"attachment_hosts": "https:\/\/files\.example\.org" must be a host name, without a scheme or a path/],
+    [{ attachment_hosts: ['files.example.org:443'] }, /must be a host name without a port/],
+    [{ attachment_hosts: ['a b'] }, /"attachment_hosts": "a b" is not a valid host name/],
+    [{ attachment_hosts: ['192.0.2.5'] }, /"attachment_hosts": "192\.0\.2\.5" must be a host name, not an IP address/],
+    [{ attachment_hosts: ['0x7f000001'] }, /"0x7f000001" must be a host name, not an IP address/],
+    [{ attachment_hosts: ['[::1]'] }, /"\[::1\]" must be a host name, not an IP address/],
+    [{ attachment_hosts: ['files.example.org.'] }, /"attachment_hosts": "files\.example\.org\." must not end in a dot/],
+  ];
+  for (const [raw, re] of bad) assert.throws(() => C.parseConfig(raw, 'f.json'), re, JSON.stringify(raw));
+  const e = errorOf(() => C.parseConfig({ attachment_hosts: ['1.2.3.4', 'x.example.', 'ok.example'] }, 'f.json'));
+  assert.match(e.message, /"1\.2\.3\.4"[\s\S]*"x\.example\."/);
 });

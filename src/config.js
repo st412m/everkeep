@@ -9,6 +9,7 @@
  */
 
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const CS = require('./charset');
@@ -27,12 +28,16 @@ const DEFAULTS = {
   text_charset_fallback: CS.DEFAULT_FALLBACK,
   policy_page: { mode: 'token' },
   allowed_hosts: [],
+  save_attachments: false,
+  attachment_hosts: [],
+  max_attachment_bytes: 100 * MB,
 };
 
 const PAGE_DEFAULTS = { port: 3101, users: [] };
 
 const KEYS = new Set(['$comment', 'vault', 'port', 'host', 'log_requests', 'max_doc_bytes', 'max_text_bytes',
-  'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir', 'oauth']);
+  'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir', 'oauth',
+  'save_attachments', 'attachment_hosts', 'max_attachment_bytes']);
 
 class ConfigError extends Error {
   constructor(message) {
@@ -65,6 +70,17 @@ function hostNameProblem(h) {
   try { parsed = new URL(`http://${h}`); } catch { return `"${h}" is not a valid host name`; }
   if (!parsed.hostname || parsed.port || parsed.username || parsed.pathname !== '/' || parsed.search || parsed.hash)
     return `"${h}" is not a valid host name`;
+  return null;
+}
+
+// An entry of attachment_hosts: a host name as for allowed_hosts, but not an IP
+// address and without a trailing dot. null when it is valid.
+function attachmentHostProblem(h) {
+  const why = hostNameProblem(h);
+  if (why) return why;
+  const host = new URL(`http://${h}`).hostname;
+  if (net.isIP(host.replace(/^\[|\]$/g, ''))) return `"${h}" must be a host name, not an IP address`;
+  if (host.endsWith('.')) return `"${h}" must not end in a dot`;
   return null;
 }
 
@@ -102,8 +118,10 @@ function parseConfig(raw, file) {
   }
   if (raw.port !== undefined && !isPort(raw.port)) problems.push('"port" must be an integer 0-65535');
   if (raw.host !== undefined && (typeof raw.host !== 'string' || !raw.host)) problems.push('"host" must be a non-empty string');
-  if (raw.log_requests !== undefined && typeof raw.log_requests !== 'boolean') problems.push('"log_requests" must be true or false');
-  for (const k of ['max_doc_bytes', 'max_text_bytes', 'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb']) {
+  for (const k of ['log_requests', 'save_attachments']) {
+    if (raw[k] !== undefined && typeof raw[k] !== 'boolean') problems.push(`"${k}" must be true or false`);
+  }
+  for (const k of ['max_doc_bytes', 'max_text_bytes', 'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'max_attachment_bytes']) {
     if (raw[k] !== undefined && !isPositiveInt(raw[k])) problems.push(`"${k}" must be a positive integer`);
   }
   if (raw.text_charset_fallback !== undefined) {
@@ -115,6 +133,16 @@ function parseConfig(raw, file) {
     else for (const h of raw.allowed_hosts) {
       const why = hostNameProblem(h);
       if (why) problems.push(`"allowed_hosts": ${why}`);
+    }
+  }
+  if (raw.attachment_hosts !== undefined) {
+    if (!Array.isArray(raw.attachment_hosts)) problems.push('"attachment_hosts" must be an array of host names');
+    else {
+      const whys = raw.attachment_hosts.map(attachmentHostProblem);
+      for (const why of whys) if (why) problems.push(`"attachment_hosts": ${why}`);
+      // Stored as URL.hostname gives it (lower case, punycode): the download
+      // check compares with that.
+      if (!whys.some(Boolean)) raw.attachment_hosts = raw.attachment_hosts.map(h => new URL(`http://${h}`).hostname);
     }
   }
   if (raw.policy_page !== undefined) {
@@ -218,6 +246,14 @@ function loadConfig({ env = process.env, cwd = process.cwd(), homedir = os.homed
   pick('text_charset_fallback', [file.text_charset_fallback, fileSrc], [DEFAULTS.text_charset_fallback, 'default']);
   pick('policy_page', [file.policy_page, fileSrc], [DEFAULTS.policy_page, 'default']);
   pick('allowed_hosts', [file.allowed_hosts, fileSrc], [DEFAULTS.allowed_hosts, 'default']);
+  const envSave = envValue(env, 'EVERKEEP_SAVE_ATTACHMENTS');
+  if (envSave !== undefined && envSave !== 'true' && envSave !== 'false')
+    throw new ConfigError('env EVERKEEP_SAVE_ATTACHMENTS must be true or false');
+  pick('save_attachments',
+    [envSave !== undefined ? envSave === 'true' : undefined, 'env EVERKEEP_SAVE_ATTACHMENTS'],
+    [file.save_attachments, fileSrc], [DEFAULTS.save_attachments, 'default']);
+  pick('attachment_hosts', [file.attachment_hosts, fileSrc], [DEFAULTS.attachment_hosts, 'default']);
+  pick('max_attachment_bytes', [file.max_attachment_bytes, fileSrc], [DEFAULTS.max_attachment_bytes, 'default']);
   const envOAuth = envValue(env, 'EVERKEEP_OAUTH_PUBLIC_URL');
   if (envOAuth !== undefined) {
     const problem = oauthUrlProblem(envOAuth);

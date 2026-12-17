@@ -110,7 +110,8 @@ async function serveCommand(rest) {
 
   const S = require('./server');
   const H = require('./http');
-  const R = S.init(vault, { policyMode: s.policy_page.mode, docs: docsOf(s), textCharsetFallback: s.text_charset_fallback, maxScanBytes: s.max_scan_bytes });
+  const attachments = attachmentsOf(s);
+  const R = S.init(vault, { policyMode: s.policy_page.mode, docs: docsOf(s), textCharsetFallback: s.text_charset_fallback, maxScanBytes: s.max_scan_bytes, attachments });
   warnMissingVault(vault);
 
   const tokenPage = s.policy_page.mode === 'token';
@@ -167,6 +168,7 @@ async function serveCommand(rest) {
   const lines = [`everkeep ${VERSION} on ${s.host}:${port}, vault ${vault}${caseSuffix(vault)}, policies ${s.policy_page.mode}, doclines ${DOCLINES_VERSION}${hostsSuffix}${H.bindNote(localGuards)}`];
   if (oauth)
     lines.push(`everkeep: oauth: on, resource ${oauth.info.resource}, issuer ${oauth.info.issuer}, sign-ins ${oauth.store.grantCount()}${s.oauth.private_path ? '' : ', private path off'}${s.oauth.cimd !== false ? '' : ', cimd off'}`);
+  if (attachments) lines.push(`everkeep: ${attachmentsLine(s, loaded.sources)}`);
   if (tokenPage) lines.push(`everkeep: policy page: ${PAGE_PATH_NOTE}`);
   if (!localGuards && hosts.length)
     lines.push('everkeep: note: allowed_hosts is not used on a non-local bind (there are no Host/Origin checks to relax)');
@@ -203,6 +205,24 @@ function caseSuffix(vault) {
 // Document settings for server.init (documents.js).
 function docsOf(s) {
   return { stateDir: s.state_dir, maxDocBytes: s.max_doc_bytes, maxTextBytes: s.max_text_bytes, extractTimeoutS: s.extract_timeout_s, cacheMaxMb: s.cache_max_mb };
+}
+
+// save_attachments for server.init: null when off, else the download directory
+// <state_dir>/incoming (created with mode 0700, swept once in the background),
+// the size limit and the extra hosts.
+function attachmentsOf(s) {
+  if (!s.save_attachments) return null;
+  const dir = path.join(s.state_dir, 'incoming');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  require('./attachments').sweep(dir).catch(e => say(`attachments: sweep of ${dir} failed (${e.code || e.message})`));
+  return { dir, maxBytes: s.max_attachment_bytes, hosts: s.attachment_hosts };
+}
+
+// The save_attachments line of check-config and of the start lines.
+function attachmentsLine(s, src) {
+  if (!s.save_attachments) return 'save_attachments: off';
+  const hosts = s.attachment_hosts.length ? s.attachment_hosts.join(', ') : 'none';
+  return `save_attachments: on (${src.save_attachments}), max_attachment_bytes ${s.max_attachment_bytes}, extra hosts ${hosts}`;
 }
 
 function warnMissingVault(vault) {
@@ -256,7 +276,9 @@ async function stdioCommand(args) {
   // No page on stdio: refusals name `everkeep policy`, or the extension
   // settings under Claude Desktop.
   const mode = loaded.settings.policy_page.mode;
-  const R = S.init(vault, { policyMode: extension ? 'extension' : mode === 'token' ? 'off' : mode, docs: docsOf(loaded.settings), textCharsetFallback: loaded.settings.text_charset_fallback, maxScanBytes: loaded.settings.max_scan_bytes });
+  // Never in the Claude Desktop extension.
+  const attachments = extension ? null : attachmentsOf(loaded.settings);
+  const R = S.init(vault, { policyMode: extension ? 'extension' : mode === 'token' ? 'off' : mode, docs: docsOf(loaded.settings), textCharsetFallback: loaded.settings.text_charset_fallback, maxScanBytes: loaded.settings.max_scan_bytes, attachments });
   warnMissingVault(vault);
   require('./retention').start(R.root);
   const { serveStdio } = require('./stdio');
@@ -362,6 +384,7 @@ async function checkConfigCommand(rest) {
   out.push(`max_scan_bytes: ${s.max_scan_bytes}`);
   if (!s.oauth) out.push('oauth: off');
   else out.push(`oauth: on (${src.oauth}), resource ${s.oauth.public_url}, issuer ${require('./oauth').describe(s.oauth.public_url).issuer}, private path ${s.oauth.private_path ? 'on' : 'off'}${s.oauth.cimd !== false ? '' : ', cimd off'}`);
+  out.push(attachmentsLine(s, src));
 
   const T = require('./token');
   try {
