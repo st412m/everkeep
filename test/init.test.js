@@ -149,6 +149,41 @@ test('--agent with an unknown value: usage error', async () => {
   assert.equal(r.code, 2);
 });
 
+test('DIR is a clone of the Everkeep repository: refused, nothing created; the default ~/everkeep too', async () => {
+  const home = tmpDir();
+  const clone = path.join(home, 'src', 'everkeep');
+  fs.mkdirSync(clone, { recursive: true });
+  const pkg = JSON.stringify({ name: 'everkeep', version: '1.3.0' }) + '\n';
+  fs.writeFileSync(path.join(clone, 'package.json'), pkg);
+  let r = await run([clone], home);
+  assert.equal(r.code, 1);
+  assert.equal(r.stderr, `everkeep: ${clone} is a copy of the Everkeep source code - give another folder, e.g. ~/notes\n`);
+  assert.deepEqual(fs.readdirSync(clone), ['package.json']);
+  assert.equal(exists(path.join(home, '.config')), false);
+
+  const def = path.join(home, 'everkeep');
+  fs.mkdirSync(def);
+  fs.writeFileSync(path.join(def, 'package.json'), pkg);
+  r = await run([], home);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /is a copy of the Everkeep source code - give another folder, e\.g\. ~\/notes/);
+  assert.deepEqual(fs.readdirSync(def), ['package.json']);
+  assert.equal(exists(path.join(home, '.config')), false);
+});
+
+test('DIR with a package.json of another project, or one that does not parse: set up', async () => {
+  for (const text of [JSON.stringify({ name: 'my-notes' }), '{"name": "everkeep",', '"everkeep"\n', 'null\n']) {
+    const home = tmpDir();
+    const dir = path.join(home, 'notes');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'package.json'), text);
+    const r = await run([dir], home);
+    assert.equal(r.code, 0, `${text}: ${r.stderr}`);
+    assert.ok(exists(path.join(dir, 'CLAUDE.md')), text);
+    assert.equal(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'), text);
+  }
+});
+
 test('DIR is a regular file: refused', async () => {
   const home = tmpDir();
   const file = path.join(home, 'note.md');

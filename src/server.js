@@ -1330,6 +1330,7 @@ function createUploadLink(args, request) {
     `Upload link for ${dir.path}, valid until ${until} UTC, up to ${link.maxFiles} files:`,
     link.url,
     `To send a file from a shell: curl -T FILE '${link.url}/'`,
+    'The chat does not see the upload: tell the user to come back and say when it is done, then check the folder with list_directory_with_sizes.',
   ].join('\n') }];
 }
 

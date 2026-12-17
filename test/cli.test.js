@@ -164,7 +164,7 @@ test('serve: first start generates the token and shows it once; later starts and
       `everkeep ${VERSION} on 127.0.0.1:${st.port}, vault ${s.vault}${caseSuffix(s.vault)}, policies token, doclines ${require('doclines/package.json').version}\n` +
       'everkeep: policy page: the connector path with /policies in place of /mcp\n' +
       `everkeep: new token generated and saved to ${file}\n` +
-      `everkeep: claude.ai connector path: /private_${token}/mcp\n` +
+      `everkeep: secret path: /private_${token}/mcp\n` +
       `everkeep: policy page: /private_${token}/policies\n` +
       `everkeep: Bearer header: Authorization: Bearer ${token}\n` +
       'everkeep: shown once; `everkeep token` shows it again\n');

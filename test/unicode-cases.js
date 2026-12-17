@@ -91,30 +91,31 @@ module.exports = function unicodeCases(base, skip) {
     t.diagnostic(r.text.split('\n')[0]);
   });
 
-  // The root in another spelling is refused everywhere; where it is the same
-  // folder, the message names the spelling to use.
+  // The root in another spelling is refused everywhere and the message names
+  // the vault; where it is the same folder, it says to use that spelling.
   const HINT = ` (the vault is ${V} - spell the path with that prefix)`;
+  const PLAIN = ` (the vault is ${V})`;
 
   test('the vault root in NFD: refused; the hint where it is the same folder', { skip }, async t => {
     const p = path.join(B, NFD(ROOT), 'note.md');
     const r = await call('read_text_file', { path: p });
     t.diagnostic(`root in NFD → ${r.text.split('\n')[0]}`);
-    assert.equal(r.text, `Error: PATH_OUTSIDE_VAULT: ${p}` + (normInsensitive ? HINT : ''));
+    assert.equal(r.text, `Error: PATH_OUTSIDE_VAULT: ${p}` + (normInsensitive ? HINT : PLAIN));
   });
 
   test('the vault root in another letter case: refused; the hint where it is the same folder', { skip }, async t => {
     const p = path.join(B, ROOT.toUpperCase(), 'note.md');
     const r = await call('read_text_file', { path: p });
     t.diagnostic(`root in upper case → ${r.text.split('\n')[0]}`);
-    assert.equal(r.text, `Error: PATH_OUTSIDE_VAULT: ${p}` + (caseInsensitive ? HINT : ''));
+    assert.equal(r.text, `Error: PATH_OUTSIDE_VAULT: ${p}` + (caseInsensitive ? HINT : PLAIN));
   });
 
-  test('a sibling sharing the name prefix gets no hint', { skip }, async () => {
+  test('a sibling sharing the name prefix gets the plain text', { skip }, async () => {
     const sib = V + '_old';
     fs.mkdirSync(sib);
     fs.writeFileSync(path.join(sib, 'note.md'), 'old\n');
     const p = path.join(sib, 'note.md');
     const r = await call('read_text_file', { path: p });
-    assert.equal(r.text, `Error: PATH_OUTSIDE_VAULT: ${p}`);
+    assert.equal(r.text, `Error: PATH_OUTSIDE_VAULT: ${p}${PLAIN}`);
   });
 };

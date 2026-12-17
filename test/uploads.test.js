@@ -161,12 +161,12 @@ test('over HTTP the tool is last with its title, hints, schema and description; 
   assert.equal(U.size(), before);
 });
 
-test('the answer: folder, time in UTC, link, curl line; the folder is not created; each call makes a new link', async () => {
+test('the answer: folder, time in UTC, link, curl line, the line on coming back; the folder is not created; each call makes a new link', async () => {
   const dir = J('free', 'answer', 'files');
   const t0 = Date.now();
   const a = await makeLink(dir);
   assert.equal(a.isError, false, a.text);
-  const m = /^Upload link for (.+), valid until (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC, up to 20 files:\n(.+)\nTo send a file from a shell: curl -T FILE '(.+)\/'$/.exec(a.text);
+  const m = /^Upload link for (.+), valid until (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC, up to 20 files:\n(.+)\nTo send a file from a shell: curl -T FILE '(.+)\/'\nThe chat does not see the upload: tell the user to come back and say when it is done, then check the folder with list_directory_with_sizes\.$/.exec(a.text);
   assert.ok(m, a.text);
   assert.equal(m[1], dir);
   const until = Date.parse(m[2].replace(' ', 'T') + 'Z');
@@ -325,6 +325,68 @@ test('the page: the folder name is escaped as text', async t => {
   fs.mkdirSync(amp);
   const r = await request('GET', (await makeLink(amp)).path);
   assert.ok(r.text.includes('<title>Upload to free/x&amp;y</title>'));
+});
+
+// The page script in a vm with a stand-in DOM: the elements it looks up by id,
+// the files picked, and the requests it opens (answered by the test).
+function runPage(html) {
+  const vm = require('vm');
+  const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)[1];
+  const element = () => {
+    const listeners = {};
+    return {
+      textContent: '', className: '', hidden: false, disabled: false, value: '', files: [],
+      classList: { add() {}, remove() {} },
+      addEventListener(type, fn) { listeners[type] = fn; },
+      fire(type, e = {}) { listeners[type](e); },
+      append() {}, remove() {}, click() {},
+    };
+  };
+  const ids = {};
+  for (const id of ['sub', 'drop', 'pick', 'files', 'limits', 'list', 'done']) ids[id] = element();
+  ids.done.hidden = /<div[^>]* id="done" hidden>/.test(html);
+  const sent = [];
+  class XMLHttpRequest {
+    constructor() { this.upload = {}; sent.push(this); }
+    open(method, url) { this.url = url; }
+    send() {}
+    answer(status, obj) { this.status = status; this.responseText = JSON.stringify(obj); this.onload(); }
+  }
+  vm.runInNewContext(script, {
+    document: { getElementById: id => ids[id], createElement: element, body: element() },
+    window: { addEventListener() {} },
+    location: { pathname: '/upload/x' },
+    performance: { now: () => 0 },
+    setTimeout() {},
+    XMLHttpRequest,
+  });
+  const pick = (...names) => { ids.files.files = names.map(name => ({ name, size: 5 })); ids.files.fire('change'); };
+  return { done: ids.done, sent, pick };
+}
+
+test('the page: "Done?" shows once a file is saved or already there and nothing waits or sends', async () => {
+  const link = await makeLink(J('free', 'done'));
+  const html = (await request('GET', link.path)).text;
+  assert.ok(html.includes('<div class="hint done" id="done" hidden>Done? Go back to the chat and say so.</div>'));
+  assert.match(html, /\.hint\.done \{ color: inherit; \}/);
+
+  const p = runPage(html);
+  assert.equal(p.done.hidden, true, 'hidden at first');
+  p.pick('a.txt', 'b.txt');
+  assert.equal(p.done.hidden, true, 'hidden while sending');
+  p.sent[0].answer(200, { ok: true, status: 'saved', path: 'free/done/a.txt' });
+  assert.equal(p.done.hidden, true, 'hidden while b.txt is sent');
+  p.sent[1].answer(200, { ok: true, status: 'already saved', path: 'free/done/b.txt' });
+  assert.equal(p.done.hidden, false, 'shown once nothing waits');
+  p.pick('c.txt');
+  assert.equal(p.done.hidden, true, 'hidden again while new files are sent');
+  p.sent[2].answer(500, { ok: false, error: 'could not write the file' });
+  assert.equal(p.done.hidden, false, 'shown again: earlier files were saved');
+
+  const q = runPage(html);
+  q.pick('x.txt');
+  q.sent[0].answer(403, { ok: false, error: 'refused' });
+  assert.equal(q.done.hidden, true, 'not shown when no file was saved');
 });
 
 // ---- PUT ----------------------------------------------------------------------

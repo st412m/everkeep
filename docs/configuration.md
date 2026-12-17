@@ -83,7 +83,7 @@ A generated token is 32 random bytes written as 64 hex characters, saved with mo
 
 ```text
 everkeep: new token generated and saved to /home/me/.local/state/everkeep/token
-everkeep: claude.ai connector path: /private_<token>/mcp
+everkeep: secret path: /private_<token>/mcp
 everkeep: Bearer header: Authorization: Bearer <token>
 everkeep: shown once; `everkeep token` shows it again
 ```

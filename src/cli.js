@@ -180,7 +180,7 @@ async function serveCommand(rest) {
     const [p, b] = connectionLines(tok.token);
     lines.push(
       `everkeep: new token generated and saved to ${tok.file}`,
-      `everkeep: claude.ai connector path: ${p}`,
+      `everkeep: secret path: ${p}`,
       ...(tokenPage ? [`everkeep: policy page: ${pagePath(tok.token)}`] : []),
       `everkeep: Bearer header: ${b}`,
       'everkeep: shown once; `everkeep token` shows it again');
@@ -722,14 +722,22 @@ const READY_OTHER = [
 ];
 
 // Why DIR cannot be a vault that init or the extension's first start sets up,
-// or null: the home folder, a filesystem root, or something that is not a
-// directory.
+// or null: the home folder, a filesystem root, something that is not a
+// directory, or a clone of this repository (the default ~/everkeep may be
+// one). A clone has a package.json named "everkeep"; one that cannot be read
+// or parsed does not count.
 function vaultDirProblem(dir, homedir) {
   if (dir === path.resolve(homedir)) return `${dir} is the home folder - give a folder of its own, e.g. ~/everkeep`;
   if (path.parse(dir).root === dir) return `${dir} is a filesystem root - give a folder of its own, e.g. ~/everkeep`;
   let st = null;
   try { st = fs.statSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   if (st && !st.isDirectory()) return `${dir} exists and is not a directory`;
+  if (st) {
+    let pkg = null;
+    try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); } catch {}
+    if (pkg && typeof pkg === 'object' && pkg.name === 'everkeep')
+      return `${dir} is a copy of the Everkeep source code - give another folder, e.g. ~/notes`;
+  }
   return null;
 }
 

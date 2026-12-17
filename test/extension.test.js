@@ -93,6 +93,42 @@ test('the home folder: refused, nothing written', async () => {
   assert.equal(fs.existsSync(path.join(home, '.vault-policy')), false);
 });
 
+test('a clone of the Everkeep repository: refused, nothing written; a folder the extension already set up is not affected', async () => {
+  const pkg = JSON.stringify({ name: 'everkeep', version: '1.3.0' }) + '\n';
+  const home = tmpDir();
+  const clone = path.join(home, 'everkeep');
+  fs.mkdirSync(clone);
+  fs.writeFileSync(path.join(clone, 'package.json'), pkg);
+  const r = await start(home, []);
+  assert.equal(r.code, 1);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, new RegExp(`^everkeep: ${clone.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')} is a copy of the Everkeep source code - give another folder, e\\.g\\. ~/notes$`, 'm'));
+  assert.deepEqual(fs.readdirSync(clone), ['package.json']);
+  assert.deepEqual(r.cwdEntries, []);
+
+  const other = tmpDir();
+  const vault = path.join(other, 'everkeep');
+  assert.equal((await start(other, [])).code, 0);
+  fs.writeFileSync(path.join(vault, 'package.json'), pkg);
+  const s = await start(other, []);
+  assert.equal(s.code, 0, s.stderr);
+  protocolOnly(s);
+  assert.doesNotMatch(s.stderr, /first start|source code/);
+});
+
+test('a package.json of another project, or one that does not parse: set up', async () => {
+  for (const text of [JSON.stringify({ name: 'my-notes' }), '{"name": "everkeep",']) {
+    const home = tmpDir();
+    const vault = path.join(home, 'notes');
+    fs.mkdirSync(vault);
+    fs.writeFileSync(path.join(vault, 'package.json'), text);
+    const r = await start(home, ['--vault', vault]);
+    assert.equal(r.code, 0, `${text}: ${r.stderr}`);
+    assert.ok(fs.existsSync(path.join(vault, 'CLAUDE.md')), text);
+    assert.equal(fs.readFileSync(path.join(vault, 'package.json'), 'utf8'), text);
+  }
+});
+
 test('a chosen folder with files but no instruction file: CLAUDE.md and marker added, the files untouched', async () => {
   const home = tmpDir();
   const vault = path.join(home, 'notes');

@@ -30,7 +30,6 @@ jobs:
               { os: "windows-latest", node: 26, full: true },
               { os: "macos-latest", node: 26, full: true },
               { os: "macos-latest", node: 22, full: true },
-              { os: "macos-15-intel", node: 24, full: true },
             ];
             const pick = all.filter(e => process.env.FULL === "true" || !e.full).map(e => ({ os: e.os, node: e.node }));
             console.log("include=" + JSON.stringify(pick));

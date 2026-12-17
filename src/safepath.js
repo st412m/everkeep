@@ -189,14 +189,16 @@ function createResolver(rootPath, { windows = process.platform === 'win32' } = {
   let REAL_ROOT = ROOT;
   try { REAL_ROOT = fs.realpathSync(ROOT); } catch {}
 
-  // The refusal for a path outside ROOT. When the path's first segments name
-  // ROOT itself in another letter case or Unicode form (one file system object,
-  // see samePath), the message shows the spelling to use. Still a refusal.
+  // The refusal for a path outside ROOT. It names ROOT, so the caller can
+  // correct the path. When the path's first segments name ROOT itself in
+  // another letter case or Unicode form (one file system object, see
+  // samePath), the message says to spell the path with that prefix. Still a
+  // refusal.
   function outside(p, resolved) {
     const head = resolved.split(path.sep).slice(0, ROOT.split(path.sep).length).join(path.sep);
     let same = false;
     try { same = head !== ROOT && samePath(head, ROOT); } catch {}
-    return new Error(`PATH_OUTSIDE_VAULT: ${p}` + (same ? ` (the vault is ${ROOT} - spell the path with that prefix)` : ''));
+    return new Error(`PATH_OUTSIDE_VAULT: ${p} (the vault is ${ROOT}` + (same ? ' - spell the path with that prefix)' : ')'));
   }
 
   function make(p) {

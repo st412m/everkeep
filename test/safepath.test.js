@@ -38,6 +38,11 @@ test('a sibling directory sharing the name prefix is outside the vault', () => {
   assert.throws(() => R.resolveSafe(path.join(V, '..')), /PATH_OUTSIDE_VAULT/);
 });
 
+test('a refusal outside the vault names the vault', () => {
+  const p = path.join(V + '_backup', 'probe.txt');
+  assert.throws(() => R.resolveSafe(p), { message: `PATH_OUTSIDE_VAULT: ${p} (the vault is ${V})` });
+});
+
 test('the resolver hands out no brand constructor', () => {
   assert.equal('make' in R, false);
   assert.deepEqual(Object.keys(R).sort(), ['canonical', 'child', 'parent', 'resolveSafe', 'root']);

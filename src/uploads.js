@@ -351,6 +351,7 @@ function page(cfg, nonce) {
   #files { display: none; }
   button { font: inherit; padding: 8px 16px; cursor: pointer; }
   .hint { color: #888; font-size: 12px; margin-top: 10px; }
+  .hint.done { color: inherit; }
   ul { list-style: none; padding: 0; margin: 20px 0 0; max-width: 900px; }
   li { padding: 10px 0; border-bottom: 1px solid rgba(127,127,127,.25); font-size: 14px; }
   .name { font-family: ui-monospace, "SF Mono", Menlo, monospace; overflow-wrap: anywhere; }
@@ -378,11 +379,12 @@ function page(cfg, nonce) {
   <div class="hint" id="limits"></div>
 </div>
 <ul id="list"></ul>
+<div class="hint done" id="done" hidden>Done? Go back to the chat and say so.</div>
 <script nonce="${nonce}">
 const CFG = ${scriptJson(cfg)};
 const deadline = performance.now() + CFG.leftMs;
 const queue = [];
-let left = CFG.filesLeft, busy = false, expired = false;
+let left = CFG.filesLeft, busy = false, expired = false, stored = 0;
 // Relative to the page, whether its address ends in a slash or not.
 const base = location.pathname.endsWith("/") ? "" : location.pathname.slice(location.pathname.lastIndexOf("/") + 1) + "/";
 const $ = id => document.getElementById(id);
@@ -412,6 +414,12 @@ function expire() {
   for (const item of queue.splice(0)) result(item, false, "not sent: the link has expired");
 }
 
+// The line sending the user back to the chat: shown once a file is saved or
+// already there and nothing is waiting or sending.
+function showDone() {
+  $("done").hidden = !(stored > 0 && !busy && queue.length === 0);
+}
+
 function result(item, ok, text) {
   item.bar.remove();
   item.st.className = ok ? "ok" : "err";
@@ -436,6 +444,7 @@ function add(files) {
     queue.push({ f, bar, st });
   }
   next();
+  showDone();
 }
 
 // "name (n).ext": the number goes before the last extension.
@@ -468,19 +477,22 @@ function send(item, n) {
     try { j = JSON.parse(x.responseText); } catch {}
     if (x.status === 409 && n < MAX_NUMBER) return send(item, n + 1);
     busy = false;
-    if (x.status === 404) { result(item, false, "not saved: the link has expired"); expire(); return; }
+    if (x.status === 404) { result(item, false, "not saved: the link has expired"); expire(); showDone(); return; }
     const saved = j && j.ok && typeof j.path === "string" ? j.path.split("/").pop() : null;
     if (saved !== null && j.status === "saved") {
       left--;
+      stored++;
       result(item, true, "saved as " + saved);
     } else if (saved !== null) {
+      stored++;
       result(item, true, n === 1 ? "already there" : "already there as " + saved);
     } else {
       result(item, false, "not saved: " + (j && j.error ? j.error : "status " + x.status));
     }
     next();
+    showDone();
   };
-  x.onerror = () => { busy = false; result(item, false, "not saved: the upload broke off"); next(); };
+  x.onerror = () => { busy = false; result(item, false, "not saved: the upload broke off"); next(); showDone(); };
   x.send(item.f);
 }
 
