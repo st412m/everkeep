@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 — unreleased
+## 1.4.0 — 2026-12-17
 
 ### Added
 - **`save_attachments`**, off unless `save_attachments` (or `EVERKEEP_SAVE_ATTACHMENTS`) is `true`: saves up to 20 files a client passes as attachments (`download_url`, `file_id`) into a folder of the vault, byte for byte. Tested with ChatGPT on the web and on Android. The folder is checked before any download and created when the first file is saved. The extension follows the content for PNG, JPEG, GIF, WebP, HEIC and PDF; names are cleaned and cut to 200 bytes. An existing file is never overwritten, in any policy: the same bytes are reported as already saved, other bytes are refused. A saved WebP adds a line that ChatGPT may have compressed the picture, with the way to the original. Offered over HTTP and on stdio, not in the Claude Desktop extension.
