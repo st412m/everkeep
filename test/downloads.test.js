@@ -79,7 +79,7 @@ async function listenWithLogs(t, logRequests = false) {
 
 function request(method, p, { at = port, headers, body, firstChunk } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port: at, method, path: p, headers }, res => {
+    const req = http.request({ host: '127.0.0.1', port: at, method, path: p, headers, agent: false }, res => {
       const chunks = [];
       const result = () => ({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks), complete: res.complete });
       res.on('data', chunk => {

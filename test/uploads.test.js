@@ -15,7 +15,7 @@ const H = require('../src/http.js');
 const Up = require('../src/uploads.js');
 const C = require('../src/config.js');
 const { createOAuth } = require('../src/oauth.js');
-const { tmpDir, writeJson, CLI, isolatedEnv, symlinkSkip, POSIX_MODES } = require('./helpers.js');
+const { tmpDir, writeJson, CLI, isolatedEnv, symlinkSkip, POSIX_MODES, fetchOnce } = require('./helpers.js');
 
 const V = tmpDir();
 const STATE = tmpDir();
@@ -63,7 +63,7 @@ function request(method, p, { port = PORT, headers = {}, body, chunked = false, 
   return new Promise((resolve, reject) => {
     const h = { host: `127.0.0.1:${port}`, ...headers };
     if (body !== undefined && !chunked && h['content-length'] === undefined) h['content-length'] = String(body.length);
-    const req = http.request({ host: '127.0.0.1', port, path: p, method, headers: h }, res => {
+    const req = http.request({ host: '127.0.0.1', port, path: p, method, headers: h, agent: false }, res => {
       const chunks = [];
       res.on('data', c => chunks.push(c));
       res.on('end', () => {
@@ -590,7 +590,7 @@ test('an expired link is a bare 404; a file in progress at expiry is finished; a
     // b: the first half before expiry, the rest after it.
     const body = crypto.randomBytes(30000);
     const done = new Promise((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port, path: `${pb}/slow.bin`, method: 'PUT', headers: { 'content-length': String(body.length) } }, res => {
+      const req = http.request({ host: '127.0.0.1', port, path: `${pb}/slow.bin`, method: 'PUT', agent: false, headers: { 'content-length': String(body.length) } }, res => {
         const chunks = [];
         res.on('data', c => chunks.push(c));
         res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString()) }));
@@ -824,7 +824,7 @@ async function stopServe(sv) {
 }
 
 async function httpRpc(sv, body) {
-  const res = await fetch(`http://127.0.0.1:${sv.port}/mcp`, {
+  const res = await fetchOnce(`http://127.0.0.1:${sv.port}/mcp`, {
     method: 'POST', body: JSON.stringify(body),
     headers: { authorization: `Bearer ${sv.bearer}`, 'content-type': 'application/json', accept: 'application/json' },
   });
@@ -840,7 +840,7 @@ test('serve, off: tools/list over HTTP is the tools byte for byte, /upload/<id> 
     assert.equal(JSON.stringify(list), JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: S.TOOLS } }));
     const call = await httpRpc(sv, CALL);
     assert.deepEqual(call.result.content, [{ type: 'text', text: 'Error: Unknown tool: create_upload_link' }]);
-    const r = await fetch(`http://127.0.0.1:${sv.port}/upload/${'a'.repeat(64)}`);
+    const r = await fetchOnce(`http://127.0.0.1:${sv.port}/upload/${'a'.repeat(64)}`);
     assert.equal(r.status, 404);
     assert.equal(await r.text(), '');
     assert.equal(r.headers.get('content-length'), '0');
@@ -866,9 +866,9 @@ test('serve, on: the start line, both tools in order, a link; a new process answ
     const call = await httpRpc(sv, { ...CALL, params: { name: 'create_upload_link', arguments: { directory: path.join(s.vault, 'files') } } });
     link = call.result.content[0].text.split('\n')[1];
     assert.match(link, new RegExp(`^http://127\\.0\\.0\\.1:${sv.port}/upload/[0-9a-f]{64}$`));
-    const page = await fetch(link);
+    const page = await fetchOnce(link);
     assert.equal(page.status, 200);
-    const saved = await fetch(link + '/hello.txt', { method: 'PUT', body: 'hello\n' });
+    const saved = await fetchOnce(link + '/hello.txt', { method: 'PUT', body: 'hello\n' });
     assert.deepEqual(await saved.json(), { ok: true, status: 'saved', path: 'files/hello.txt', size: 6, rev: rev(Buffer.from('hello\n')) });
   } finally {
     await stopServe(sv);
@@ -877,7 +877,7 @@ test('serve, on: the start line, both tools in order, a link; a new process answ
   try {
     const again = new URL(link);
     again.port = String(sv.port);
-    const r = await fetch(again);
+    const r = await fetchOnce(again);
     assert.equal(r.status, 404);
     assert.equal(await r.text(), '');
   } finally {

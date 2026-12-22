@@ -14,7 +14,7 @@ const S = require('../src/server.js');
 const H = require('../src/http.js');
 const Up = require('../src/uploads.js');
 const C = require('../src/oauth-clients.js');
-const { tmpDir, POSIX_MODES } = require('./helpers.js');
+const { tmpDir, POSIX_MODES, fetchOnce } = require('./helpers.js');
 
 const V = tmpDir();
 const STATE = tmpDir();
@@ -53,7 +53,7 @@ test.after(async () => {
 S.setAttachmentTransport({
   request: (u, opts, cb) => {
     const p = new URL(u);
-    return http.request(`http://${p.hostname}:${dl.address().port}${p.pathname}`, opts, cb);
+    return http.request(`http://${p.hostname}:${dl.address().port}${p.pathname}`, { ...opts, agent: false }, cb);
   },
   lookup: C.guardedLookup({ resolve: (h, o, cb) => cb(null, [{ address: '127.0.0.1', family: 4 }]), isAllowed: () => true }),
 });
@@ -81,7 +81,7 @@ async function rpc(method, params, { overHttp, modern }) {
   if (!overHttp) return S.handleMcpRequest(body);
   const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', accept: 'application/json' };
   if (modern) Object.assign(headers, { 'mcp-protocol-version': '2026-07-28', 'mcp-method': method }, method === 'tools/call' ? { 'mcp-name': params.name } : {});
-  const res = await fetch(`http://127.0.0.1:${PORT}/mcp`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const res = await fetchOnce(`http://127.0.0.1:${PORT}/mcp`, { method: 'POST', headers, body: JSON.stringify(body) });
   assert.equal(res.status, 200);
   return res.json();
 }
@@ -147,7 +147,7 @@ test('save_attachments and the upload page give a saved file the mode write_file
   assert.equal(fs.statSync(path.join(dir, 'attached.txt')).mode & 0o777, want);
 
   const link = U.create(R.resolveSafe(dir), 'free/modes', { host: `127.0.0.1:${PORT}` });
-  const res = await fetch(`${link.url}/uploaded.txt`, { method: 'PUT', body: 'u\n' });
+  const res = await fetchOnce(`${link.url}/uploaded.txt`, { method: 'PUT', body: 'u\n' });
   assert.equal(res.status, 200);
   assert.equal(fs.statSync(path.join(dir, 'uploaded.txt')).mode & 0o777, want);
 });
@@ -157,7 +157,7 @@ test('save_attachments and the upload page give a saved file the mode write_file
 // Runs the script of the page at `pagePath` with a minimal DOM and an
 // XMLHttpRequest that sends to the test server. Returns { add, items, sent }.
 async function openPage(pagePath) {
-  const html = await (await fetch(`http://127.0.0.1:${PORT}${pagePath}`)).text();
+  const html = await (await fetchOnce(`http://127.0.0.1:${PORT}${pagePath}`)).text();
   const js = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(html)[1];
   const element = () => ({
     textContent: '', className: '', value: 0, max: 0, disabled: false, children: [],
@@ -176,7 +176,7 @@ async function openPage(pagePath) {
     send(file) {
       const target = new URL(this.url, `http://127.0.0.1:${PORT}${pagePath}`).pathname;
       sent.push(decodeURIComponent(target.split('/').pop()));
-      const req = http.request({ host: '127.0.0.1', port: PORT, path: target, method: this.method, headers: { 'content-length': file.data.length } }, res => {
+      const req = http.request({ host: '127.0.0.1', port: PORT, path: target, method: this.method, agent: false, headers: { 'content-length': file.data.length } }, res => {
         let text = '';
         res.setEncoding('utf8');
         res.on('data', c => (text += c));
@@ -243,7 +243,7 @@ test('the page: a taken name is sent again as "name (2).ext" and on, up to (20);
   assert.ok(page.sent.includes('photo (2).bin'), 'the number goes before the last extension of the name sent');
 
   // The server does not number: a shell gets 409.
-  const shell = await fetch(`${link.url}/image.jpg`, { method: 'PUT', body: JPEG() });
+  const shell = await fetchOnce(`${link.url}/image.jpg`, { method: 'PUT', body: JPEG() });
   assert.equal(shell.status, 409);
 });
 

@@ -52,4 +52,11 @@ function isolatedEnv(home, extra = {}) {
   return { PATH: process.env.PATH, HOME: home, USERPROFILE: home, ...extra };
 }
 
-module.exports = { tmpDir, writeJson, CLI, isolatedEnv, caseSuffix, symlinkSkip, POSIX_MODES };
+// Fetch uses its own connection pool, so close the connection after each request.
+function fetchOnce(url, { headers, ...options } = {}) {
+  const h = new Headers(headers);
+  h.set('connection', 'close');
+  return fetch(url, { ...options, headers: h });
+}
+
+module.exports = { tmpDir, writeJson, CLI, isolatedEnv, caseSuffix, symlinkSkip, POSIX_MODES, fetchOnce };

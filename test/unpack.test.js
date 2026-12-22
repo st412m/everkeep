@@ -14,7 +14,7 @@ const H = require('../src/http');
 const ZIP = require('../src/archive');
 const A = require('../src/attachments');
 const { createUploads } = require('../src/uploads');
-const { tmpDir, symlinkSkip } = require('./helpers');
+const { tmpDir, symlinkSkip, fetchOnce } = require('./helpers');
 
 const vault = tmpDir();
 const incoming = tmpDir();
@@ -76,7 +76,7 @@ async function attachments(t, dir) {
   });
   S.setAttachmentTransport({ request: (u, opts, cb) => {
     const { pathname, search } = new URL(u);
-    return http.request(`http://${server.host}${pathname}${search}`, { ...opts, lookup: undefined }, cb);
+    return http.request(`http://${server.host}${pathname}${search}`, { ...opts, lookup: undefined, agent: false }, cb);
   } });
   t.after(() => S.setAttachmentTransport());
   return {
@@ -104,7 +104,7 @@ async function uploads(t, dir, options = {}) {
     ...endpoint, logs, url,
     onLog(fn) { endpoint.onLog = fn; },
     async put(name, data, query = '?unpack=1') {
-      const res = await fetch(`${url}/${encodeURIComponent(name)}${query}`, { method: 'PUT', body: data });
+      const res = await fetchOnce(`${url}/${encodeURIComponent(name)}${query}`, { method: 'PUT', body: data });
       return { code: res.status, body: await res.json() };
     },
   };
@@ -465,13 +465,13 @@ test('an archive in progress is saved after link expiry and after the client dis
   const unpack = ZIP.unpack;
   t.mock.method(ZIP, 'unpack', async (...args) => { entered.resolve(); await released.promise; return unpack(...args); });
   u.onLog(m => { if (m.includes('unpacked (1 files)')) logged.resolve(); });
-  const req = http.request(`${u.url}/private.zip?unpack=1`, { method: 'PUT', headers: { 'Content-Length': body.length } });
+  const req = http.request(`${u.url}/private.zip?unpack=1`, { method: 'PUT', headers: { 'Content-Length': body.length }, agent: false });
   req.on('error', () => {});
   req.on('close', disconnected.resolve);
   req.end(body);
   await entered.promise;
   now += 10001;
-  assert.equal((await fetch(u.url)).status, 404);
+  assert.equal((await fetchOnce(u.url)).status, 404);
   req.destroy();
   await disconnected.promise;
   released.resolve();
@@ -484,7 +484,7 @@ test('an archive in progress is saved after link expiry and after the client dis
 
 test('the page captures the checkbox when queuing and numbers an archive name on 409', async t => {
   const u = await uploads(t, at('page'));
-  const html = await (await fetch(u.url)).text();
+  const html = await (await fetchOnce(u.url)).text();
   assert.match(html, /<input type="checkbox" id="unpack"> Unpack ZIP files/);
   const script = /<script nonce="[^"]+">([\s\S]*)<\/script>/.exec(html)[1];
   const elements = new Map();
