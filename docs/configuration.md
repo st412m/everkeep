@@ -7,7 +7,7 @@ Where Everkeep takes its settings from, every key, the token, the state director
 In this order, the first that sets a value wins:
 
 1. command-line flags: `--vault`, `--host`, `--port`, `--token-file`;
-2. environment variables: `EVERKEEP_VAULT`, `EVERKEEP_STATE_DIR`, `EVERKEEP_TOKEN`, `EVERKEEP_CONFIG`, `EVERKEEP_OAUTH_PUBLIC_URL`, `EVERKEEP_OAUTH_CIMD`, `EVERKEEP_SAVE_ATTACHMENTS`, `EVERKEEP_UPLOAD_LINKS`;
+2. environment variables: `EVERKEEP_VAULT`, `EVERKEEP_STATE_DIR`, `EVERKEEP_TOKEN`, `EVERKEEP_CONFIG`, `EVERKEEP_OAUTH_PUBLIC_URL`, `EVERKEEP_OAUTH_CIMD`, `EVERKEEP_SAVE_ATTACHMENTS`, `EVERKEEP_UPLOAD_LINKS`, `EVERKEEP_DOWNLOAD_LINKS`;
 3. the config file;
 4. the defaults.
 
@@ -30,7 +30,8 @@ The config file is the one named by `EVERKEEP_CONFIG` (it must exist), else `~/.
   "save_attachments": false,
   "attachment_hosts": [],
   "max_attachment_bytes": 104857600,
-  "upload_links": false
+  "upload_links": false,
+  "download_links": false
 }
 ```
 
@@ -58,16 +59,17 @@ It has no `oauth` key: that key turns OAuth on, see [Signing in with OAuth](oaut
 | `attachment_hosts` | | `[]` | Extra host names `save_attachments` may download from when the call does not come from ChatGPT, exact names without a scheme, a port or a path; not IP addresses. See [security](security.md#downloads-save_attachments). |
 | `max_attachment_bytes` | | `104857600` (100 MB) | The largest file `save_attachments` downloads and an upload link takes. |
 | `upload_links` | `EVERKEEP_UPLOAD_LINKS` | `false` | `true` offers the tool `create_upload_link` over HTTP: a link to an upload page for one folder, 15 minutes, up to 20 files. |
-| `upload_public_url` | | none | The public address upload links start with, without `/mcp`, such as `https://notes.example.com`. Without it, links take `oauth.public_url` without `/mcp`, else the address of the request. See [the public address](files-from-chat.md#the-public-address). |
+| `download_links` | `EVERKEEP_DOWNLOAD_LINKS` | `false` | `true` offers `create_download_link` over HTTP. A link gives access to up to 2000 original vault files for up to 60 minutes. |
+| `upload_public_url` | | none | The public address for upload and download links, such as `https://notes.example.com`. Leave off `/mcp`. When unset, links use `oauth.public_url` without `/mcp`, or the address of the request. See [the public address](files-from-chat.md#the-public-address). |
 | `$comment` | | | Free text, ignored. |
 
 The Docker image sets `EVERKEEP_VAULT=/vault` and `EVERKEEP_STATE_DIR=/data`; a config file mounted into the container uses container paths.
 
-`EVERKEEP_SAVE_ATTACHMENTS` and `EVERKEEP_UPLOAD_LINKS` take `true` or `false`; anything else stops the start.
+`EVERKEEP_SAVE_ATTACHMENTS`, `EVERKEEP_UPLOAD_LINKS` and `EVERKEEP_DOWNLOAD_LINKS` take `true` or `false`. Any other value stops the start.
 
 ## The state directory
 
-It holds the file `token`, the folder `doc-cache`, with OAuth on the file `oauth-grants.json` (see [Signing in with OAuth](oauth.md#where-it-is-stored)), and with `save_attachments` or `upload_links` on the folder `incoming`, where a file waits between arriving and being saved. Files left in `incoming` by a server that stopped are removed at the next start, once they are 10 minutes old. Everkeep creates it on start with mode 0700; the token file and `oauth-grants.json` get mode 0600. It must be outside the vault, so that no tool can read the token or the cache; a state directory inside the vault stops the start:
+It holds `token`, `doc-cache` and, with OAuth on, `oauth-grants.json`. See [Signing in with OAuth](oauth.md#where-it-is-stored). With `save_attachments` or `upload_links` on, `incoming` holds received files until Everkeep saves or refuses them. It also holds files unpacked from a ZIP while Everkeep checks and saves them. At startup Everkeep sweeps its temporary files that are at least 10 minutes old. Everkeep creates the state directory and `incoming` with mode 0700. The token file and `oauth-grants.json` get mode 0600. Keep the state directory outside the vault to protect the token and cache. A state directory inside the vault stops the start with this message.
 
 ```text
 everkeep: state_dir /srv/notes/state is inside the vault /srv/notes: it holds the token and the document cache, which the tools must not reach
@@ -129,7 +131,7 @@ With `--host 0.0.0.0` (or another non-local address) it answers on the network, 
 The start line on stderr shows what is in force:
 
 ```text
-everkeep 1.4.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.1, allowed hosts notes.example.ts.net
+everkeep 1.5.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.2, allowed hosts notes.example.ts.net
 everkeep: policy page: the connector path with /policies in place of /mcp
 ```
 
@@ -141,9 +143,9 @@ With `"log_requests": true` every HTTP request produces one line on stderr:
 [req] 2026-10-13T10:56:25.478Z 160.79.106.34 POST /private_***/mcp -> 200 172B pv=- ua="Claude-User"
 ```
 
-Fields: UTC time, client address (`CF-Connecting-IP`, then the first `X-Forwarded-For` address, then the socket address), method, path with the token masked as `/private_***`, status, response size, the `MCP-Protocol-Version` header (`-` when absent), user agent. Refused requests carry `(not found)`, `(unauthorized)`, `(Host not local)` or `(Origin not local)` at the end; with OAuth on, requests to its paths carry `(oauth)`; with upload links on, requests to an upload page carry `(upload)`, and their path is written as `/upload/***`. How to use it: [troubleshooting](troubleshooting.md#seeing-the-requests).
+Fields: UTC time, client address (`CF-Connecting-IP`, then the first `X-Forwarded-For` address, then the socket address), method, path with the token masked as `/private_***`, status, response size, the `MCP-Protocol-Version` header (`-` when absent), user agent. Refused requests carry `(not found)`, `(unauthorized)`, `(Host not local)` or `(Origin not local)` at the end. Requests to OAuth paths carry `(oauth)`. Upload and download link requests carry `(upload)` and `(download)` when handled by those features. Their paths are masked as `/upload/***` and `/download/***` with the rest of the path and query hidden. See [troubleshooting](troubleshooting.md#seeing-the-requests) for how to use the log.
 
-The path is printed with its query, cut at 120 characters. For a sign-in request that is the query of `/oauth/authorize`: the app's client id, its redirect address, the PKCE challenge and the state, none of them a secret:
+Other paths are printed with their query, cut at 120 characters. For a sign-in request that is the query of `/oauth/authorize`, which includes the app's client id, its redirect address, the PKCE challenge and the state.
 
 ```text
 [req] 2026-12-13T14:44:49.509Z 127.0.0.1 GET /oauth/authorize?response_type=code&client_id=https%3A%2F%2Fclient.example%2Foauth%2Fmetadata.json&redirect_uri=http%3A% -> 400 1447B pv=- ua="-" (oauth)
@@ -164,7 +166,7 @@ EVERKEEP_VAULT=/home/me/notes everkeep check-config
 ```
 
 ```text
-everkeep 1.4.0
+everkeep 1.5.0
 config file: none (looked in /home/me/.config/everkeep/config.json)
 vault: /home/me/notes (env EVERKEEP_VAULT) - directory
 vault case: case-sensitive vault
@@ -179,6 +181,7 @@ max_scan_bytes: 1073741824
 oauth: off
 save_attachments: off
 upload_links: off
+download_links: off
 token: /home/me/.local/state/everkeep/token
 token file: this user only (mode 600)
 state dir access: this user only (mode 700)
@@ -186,7 +189,7 @@ toolchain:
   pdfinfo: 25.12.0
   pdftoppm: 25.12.0
   sqlite3: 3.53.4
-  doclines: 0.1.1
+  doclines: 0.1.2
 
 ok
 ```
@@ -203,11 +206,12 @@ and, once there are sign-ins or registered apps, a line follows `state dir acces
 oauth store: this user only (mode 600)
 ```
 
-With `save_attachments` and `upload_links` on in the config file, their lines become
+With all three file transfer features on and `upload_public_url` set to `https://notes.example.com` in the config file, `check-config` shows these lines.
 
 ```text
 save_attachments: on (config /home/me/.config/everkeep/config.json), max_attachment_bytes 104857600, extra hosts none
 upload_links: on (config /home/me/.config/everkeep/config.json), public address https://notes.example.com
+download_links: on (config /home/me/.config/everkeep/config.json), public address https://notes.example.com
 ```
 
 The public address is `upload_public_url`, else `oauth.public_url` without `/mcp`, else `from the request`. When the features are on, `everkeep serve` prints the same lines at start, after `everkeep:`.

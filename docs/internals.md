@@ -47,12 +47,14 @@ A request body element that is not a JSON object gets `-32600`.
 | `src/documents.js` | documents through doclines: detection, the cache, the extraction queue |
 | `src/attachments.js` | `save_attachments`: the link check, the download, the type by content, file names |
 | `src/uploads.js` | `create_upload_link`: the links, the upload page and the uploads it receives |
+| `src/downloads.js` | `create_download_link`: the links, the download page, ranged file transfers and streamed ZIPs |
+| `src/archive.js` | checks ZIP names, headers and contents, then stages unpacked files |
 | `src/picture.js` | the reduced copy of a large JPEG or PNG for `read_media_file` |
 | `src/version.js` | the version, from `package.json` |
 | `scripts/toolchain-check.sh` | `build`: version guard, no canvas, smoke test of PDF, documents and SQLite; `smoke`: the smoke test alone (CI on macOS); `runtime`: version banner |
 | `Dockerfile`, `compose.example.yaml` | the standalone image and a Compose setup |
 
-One dependency: `doclines`, at an exact version. Everything else uses Node's built-in modules and the `pdfinfo`, `pdftoppm` and `sqlite3` binaries, called with `execFile` and an argument array, never through a shell.
+The three direct dependencies have exact versions. `doclines` extracts document text, `yauzl` reads ZIP archives and `yazl` writes streamed ZIP archives. Everkeep calls `pdfinfo`, `pdftoppm` and `sqlite3` through `execFile` with an argument array.
 
 The version has one source: `version` in `package.json`, read by `src/version.js` for `serverInfo`, the start line and `--version`.
 
@@ -62,15 +64,19 @@ The check that a path is inside the vault lives in one module, `safepath.js`, an
 
 Moving *down* from a checked directory — the step every tree walk takes, one name at a time from a directory listing — needs no new check, because those walks do not follow symlinks. Moving *up* does: the check verifies the real path of the path itself, not of its ancestors, so the parent of a checked path is re-checked in full, and a destination reached through a symlink that leaves the vault and leads back in is refused. Every destination of a write, a directory creation or a rename is a path the check produced for that exact destination, including the name a file is given inside a trash directory.
 
-### Files from the chat
+### File transfers
 
 `attachments.js` checks a download link (https, default port, no credentials or fragment, a host name, the allowed hosts unless the call is ChatGPT's) and downloads one file with a lookup that refuses non-public addresses, no redirects, a size limit and the call's deadline. The bytes are streamed into a temporary file in the incoming directory while their SHA-256 and first 64 bytes are taken. The first bytes give the type (PNG, JPEG, GIF, WebP, HEIC, PDF) and so the extension; `cleanName()` makes a safe file name of what the client passed.
 
-`uploads.js` keeps the upload links in memory, under the SHA-256 of each link, and answers everything under `/upload/`: the page with `GET`, one file with `PUT`. `http.js` hands it these requests before the token check. The body of a `PUT` is streamed into the incoming directory the same way. Both tools then save through `storeFile` in `server.js`: it reads the policy again, never overwrites (`COPYFILE_EXCL`, the same bytes count as already saved), and removes the temporary file in every case.
+`uploads.js` keeps upload links in memory under the SHA-256 of each link. It serves the page with `GET` and receives one file with `PUT` under `/upload/`. `http.js` routes link requests before the token check. The `PUT` body streams into the incoming directory the same way. `storeFile` in `server.js` rechecks policy and uses `COPYFILE_EXCL`. Identical bytes under an existing name count as already saved. Cleanup removes the incoming file and leaves any target that another writer may have placed there after a failed copy.
+
+Both upload paths call `storeArchive` beside `storeFile` when opted in and the final `.zip` name and signature agree. Its process-wide queue covers staging, saving or rollback, and cleanup. [archive.js](../src/archive.js) checks the ZIP and extracts each selected file into a random temporary name. It prefers a valid Info-ZIP Unicode name, then valid UTF-8. Legacy names use CP866 for a Cyrillic `text_charset_fallback` and CP437 otherwise. `storeArchive` resolves the targets, checks policy, finds collisions or identical files and checks free space before writing. It creates directories one level at a time and copies with `COPYFILE_EXCL`. Rollback checks ownership and content before removing the files it created, and removes only its own empty directories. Busy temporary files can be left for the startup sweep even when the save succeeds.
+
+[downloads.js](../src/downloads.js) keeps a selection and the metadata of each original file under the hash of the download link. `http.js` also routes `/download/` before the token check. The same `policyOutsideTrash` helper in `policy.js` serves downloads and archive storage. It checks each canonical path step against the trash before applying a marker there. The download checks each opened file against its saved metadata. File downloads allow one byte range with `ETag` and `If-Range`. The ZIP uses `yazl` in stored mode. It checks all files before sending the headers and streams one file at a time.
 
 `picture.js` makes the reduced copy for `read_media_file`. It wraps the picture into a one-page PDF and renders that with `pdftoppm`, as `read_pdf_page` does. A JPEG, and a PNG without transparency, go in without being decoded; a PNG with transparency is decoded row by row and put on white first. The EXIF orientation of a JPEG becomes a page rotation. Any failure means the file is sent as it is.
 
-The incoming directory is `<state_dir>/incoming`, created with mode 0700 when either feature is on. At start Everkeep removes the temporary files there that are at least 10 minutes old, left by a server that stopped mid-download. Younger ones may belong to another process sharing the state directory.
+Everkeep creates `<state_dir>/incoming` with mode 0700 when `save_attachments` or `upload_links` is on. At startup it removes its own temporary files that are at least 10 minutes old. Younger ones may belong to another process sharing the state directory.
 
 ## Adding a tool
 
@@ -88,10 +94,15 @@ The incoming directory is `<state_dir>/incoming`, created with mode 0700 when ei
 | `tools/check-doc-examples.mjs` | checks the examples in the documentation against the source; with a second argument, also the Home Assistant app repository |
 | `tools/scan-secrets.mjs` | scans the repository for private addresses, MACs, tokens, personal paths and e-mail addresses |
 | `tools/check-release.mjs` | one version in `package.json`, `CHANGELOG.md`, the `Dockerfile` pin, `server.json`, `compose.example.yaml` and `manifest.json`; `server.json` limits; the manifest's tools = `TOOLS`; `icon.png` 512×512 |
+| `tools/check-upstream.mjs` | network checks before a version-tagged image build, also runnable by hand. Stops for audit findings in the lock file or a fresh resolution, an available newer Docker tag in the pinned Node major, or a failed check. Reports newer npm dependencies, newer dated MCP releases and lock tree differences as warnings |
 | `tools/pack-mcpb.mjs` | builds the Claude Desktop extension `everkeep-<version>.mcpb` from an `npm pack` tarball: `manifest.json` and `icon.png` added, dependencies without optional ones (no `@napi-rs`), a start check, then validate and pack with the mcpb CLI (its version pinned in the script) |
 | `.github/workflows/ci.yml` | on every push: `node --check`, the tests on Linux, Windows and macOS (Node 22, 24 and 26 — the current LTS, which winget and Homebrew install; Windows and macOS on Node 22 and 26 and macOS on Intel only in `st412m/everkeep`; on macOS also sqlite and poppler from Homebrew and `toolchain-check.sh smoke`), the three tools, `manifest.json` validated with the mcpb CLI, the contents of `npm pack` |
-| `.github/workflows/image.yml` | on a `v*` tag: builds the image for amd64 and arm64 from npm and pushes it to `ghcr.io/st412m/everkeep` |
+| `.github/workflows/image.yml` | on a `v*` tag, checks release consistency and runs the upstream gate before building the image for amd64 and arm64 from npm and pushing it to `ghcr.io/st412m/everkeep` |
 | `.github/workflows/mcpb.yml` | on a published GitHub release: builds `everkeep-<version>.mcpb` with `tools/pack-mcpb.mjs` and attaches it to the release |
+
+Run the upstream gate by hand with `node tools/check-upstream.mjs`. It resolves a fresh dependency tree in a temporary directory, audits it alongside the repository lock file and compares package versions. The gate sends `GITHUB_TOKEN` only to `api.github.com` when set. The offline release consistency check also runs in push CI.
+
+Give tests that assert on logs their own server and log, and wait for the expected event. Otherwise a late line from an earlier request can land in the next test. Use `agent: false` for one-shot `http.request` calls and `Connection: close` for Fetch. Slow synchronous file writes can keep the test process busy while an idle socket times out. Use a mocked clock for expiry and events for transfer progress, since short waits depend on the machine.
 
 ## Traps
 

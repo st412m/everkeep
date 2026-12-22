@@ -12,7 +12,7 @@ Drop contracts, invoices, manuals, price lists and exported reports into the fol
 
 Files go into the folder by ordinary copying, like into any other folder: see [putting your files in](https://github.com/st412m/everkeep/blob/main/docs/your-files.md).
 
-Files from a chat can go there too, once you turn it on: ChatGPT saves a file you attached, and your assistant gives you a link to an upload page for files from your phone or computer. See [files from the chat](https://github.com/st412m/everkeep/blob/main/docs/files-from-chat.md).
+Turn on file transfers to save an attachment from ChatGPT, upload files from your phone or computer, or get original files back from the vault through a download link. See [files between the chat and the vault](https://github.com/st412m/everkeep/blob/main/docs/files-from-chat.md).
 
 ## Quick start
 
@@ -28,14 +28,14 @@ Windows (PowerShell):
 
 ```powershell
 mkdir $HOME\everkeep-notes
-docker run -d --name everkeep --restart unless-stopped -p 127.0.0.1:3100:3100 -v "$HOME\everkeep-notes:/vault" -v everkeep-data:/data ghcr.io/st412m/everkeep:1.4.0
+docker run -d --name everkeep --restart unless-stopped -p 127.0.0.1:3100:3100 -v "$HOME\everkeep-notes:/vault" -v everkeep-data:/data ghcr.io/st412m/everkeep:1.5.0
 ```
 
 macOS or Linux:
 
 ```sh
 mkdir -p ~/everkeep-notes
-docker run -d --name everkeep --restart unless-stopped -p 127.0.0.1:3100:3100 -v "$HOME/everkeep-notes:/vault" -v everkeep-data:/data ghcr.io/st412m/everkeep:1.4.0
+docker run -d --name everkeep --restart unless-stopped -p 127.0.0.1:3100:3100 -v "$HOME/everkeep-notes:/vault" -v everkeep-data:/data ghcr.io/st412m/everkeep:1.5.0
 ```
 
 On Linux the folder must be writable by user id 1000. If the command `id -u` prints a different number, follow [Docker: who owns the folder](https://github.com/st412m/everkeep/blob/main/docs/installation.md#who-owns-the-folder) instead.
@@ -194,7 +194,7 @@ A wrong path gets an empty 404, a wrong Bearer token 401.
 
 ## Tools
 
-20 tools, and 2 more for [files from the chat](https://github.com/st412m/everkeep/blob/main/docs/files-from-chat.md) when you turn them on. Parameters and return formats: [tools](https://github.com/st412m/everkeep/blob/main/docs/tools.md).
+20 tools, and 3 more for [files between the chat and the vault](https://github.com/st412m/everkeep/blob/main/docs/files-from-chat.md) when you turn them on. See [tools](https://github.com/st412m/everkeep/blob/main/docs/tools.md) for parameters and return formats.
 
 **Reading**
 - `read_text_file` — a whole file, `head`/`tail` lines, or an `offset`/`limit` range with line count and `rev`; documents as numbered lines

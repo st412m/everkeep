@@ -1,10 +1,9 @@
 # Privacy Policy
 
-Last updated: 2026-12-17
+Last updated: 2026-12-22
 
 Everkeep has no telemetry, no analytics and no account of its own, and it sends nothing
-to its authors. It works on one folder, your vault, on the computer that runs it. What
-it keeps stays on that computer.
+to its authors. It stores the vault and its own state on the computer that runs it.
 
 ## Network
 
@@ -35,7 +34,8 @@ storage for a file you attached. The request is a `GET` with the User-Agent
 not followed, and private and local addresses are refused. See
 [security](docs/security.md#downloads-save_attachments).
 
-Nothing else leaves the machine. `pdfinfo`, `pdftoppm` and `sqlite3` run locally.
+Upload and download links are served in response to incoming requests. `pdfinfo`,
+`pdftoppm` and `sqlite3` run locally.
 
 ## What it keeps
 
@@ -53,13 +53,14 @@ Nothing else leaves the machine. `pdfinfo`, `pdftoppm` and `sqlite3` run locally
   - for the Claude Desktop extension, the list of folders it has set up
     (`first-run.json`) and a record of the read-only markers it wrote
     (`readonly-folders.json`);
-  - with `save_attachments` or `upload_links` on, the folder `incoming`: a file
-    downloaded or uploaded waits there until it is saved into the vault or refused, and
-    is then removed. Files left by a server that stopped are removed at the next start,
-    once they are 10 minutes old.
+  - with `save_attachments` or `upload_links` on, the folder `incoming` holds received
+    files and files unpacked from a ZIP while they are checked and saved. Everkeep
+    removes the temporary files after the operation. At startup it sweeps any it left
+    there that are at least 10 minutes old.
 
-OAuth authorization codes and access tokens, and upload links, are kept in memory
-only; a link as its SHA-256.
+OAuth authorization codes and access tokens are kept in memory only. Upload and
+download links are also kept in memory. Everkeep stores a link's SHA-256 hash along
+with the folder or files it gives access to and its expiry. A restart ends all links.
 
 The token file and `oauth-grants.json` are readable by your user only: mode 0600 on
 macOS and Linux; on Windows, where the mode does nothing, an access list for your user
@@ -72,11 +73,16 @@ With OAuth on, Everkeep serves its own sign-in page. It has no script and loads 
 from elsewhere. The token typed there is compared with the server's token and is never
 stored or logged.
 
-## The upload page
+## The upload and download pages
 
 With `upload_links` on, Everkeep serves an upload page at each link it makes. The page
 loads nothing from elsewhere and stores nothing in the browser: no cookies, no local
 storage. It sends the files you choose to Everkeep and nothing else.
+
+With `download_links` on, Everkeep serves a page that lists the files in the download
+link and lets you fetch them. It loads nothing from elsewhere and stores nothing in
+the browser. Anyone with the link can get the files while it is live, for up to 60
+minutes.
 
 ## Logs
 
@@ -90,11 +96,12 @@ Everkeep writes its log to the standard error stream only, never to a file of it
   `MCP-Protocol-Version` header and the user agent. For a sign-in request the path
   includes its query: the app's client id, its redirect address, the PKCE challenge and
   the state, none of them a secret. See
-  [request log](docs/configuration.md#request-log). The path of an upload is written as
-  `/upload/***`;
+  [request log](docs/configuration.md#request-log). Link paths and queries are hidden
+  behind `/upload/***` or `/download/***`;
 - with `save_attachments` on, one line for each file: the host it came from, its size
   and the outcome. With `upload_links` on, one line for each upload: its size and the
-  outcome. Never the link, a file name or a path.
+  outcome. With `download_links` on, one line for each file or ZIP transfer gives its
+  bytes and outcome. These lines omit links, file names and paths.
 
 ## What your AI client receives
 
@@ -104,7 +111,8 @@ client does with them is governed by its own privacy policy.
 
 A file you attach in a chat has passed through that chat's provider before Everkeep
 saves it; the provider's own policy covers it there. A file sent through an upload page
-goes from your device to Everkeep directly.
+goes from your device to Everkeep directly. If an AI client fetches the originals with
+a download link, it receives the file bytes and its provider's policy covers them there.
 
 ## Contact
 

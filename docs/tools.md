@@ -2,11 +2,11 @@
 
 Every tool the server offers, with its parameters and what it returns. Look here when you need an exact parameter name, a default, or the difference between two similar tools. The grouping matches the README.
 
-There are 20 tools, and 2 more when they are turned on in the configuration: `save_attachments` and `create_upload_link`, see [Files from the chat](#files-from-the-chat-off-by-default).
+There are 20 tools, and 3 more when turned on in the configuration. See `save_attachments`, `create_upload_link` and `create_download_link` under [File transfers](#file-transfers-off-by-default).
 
 All paths are absolute paths inside the vault. A path outside the vault is refused with the code `PATH_OUTSIDE_VAULT`, and nothing is read or written. That covers a path that simply points elsewhere, one that climbs out with `..`, one that reaches a sibling directory whose name merely starts with the vault's own, and one that resolves out through a symlink — including the case where the symlink leads back inside, which is checked at the destination of every write. On Windows, names that Windows would read as something else are refused with `PATH_WINDOWS_NAME`, see [troubleshooting](troubleshooting.md#a-path-is-refused). An error comes back as a normal tool result with `isError: true` and text starting with `Error: `.
 
-Every tool has a title and MCP annotations. `write_file`, `edit_file`, `move_file`, `copy_file` and `trash_file` are marked destructive; `create_directory`, `save_attachments` and `create_upload_link` are not marked read-only and not destructive; every other tool is marked read-only. A client can use these marks to decide whether to ask for confirmation before running a tool.
+Every tool has a title and MCP annotations. `write_file`, `edit_file`, `move_file`, `copy_file` and `trash_file` are marked destructive. `create_directory`, `save_attachments`, `create_upload_link` and `create_download_link` have both the read-only and destructive hints set to false. The remaining tools are marked read-only. The two link tools are marked non-idempotent, and `save_attachments` and `create_download_link` are marked open-world. A client can use these marks to decide whether to ask for confirmation before running a tool.
 
 ## Reading
 
@@ -230,11 +230,11 @@ No parameters. Returns the vault root.
 
 Response fields, refusal codes and the handling of WAL databases are in [sqlite.md](sqlite.md).
 
-## Files from the chat (off by default)
+## File transfers (off by default)
 
-Two tools that bring files into the vault from outside. Each is offered only when it is turned on (`save_attachments`, `upload_links` in the [configuration](configuration.md#keys)). How to use them in a chat: [Files from the chat](files-from-chat.md).
+Turn on each tool through its setting in the [configuration](configuration.md#keys). Use `save_attachments` and `upload_links` to bring files into the vault, and `download_links` to get originals back out. See [Files between the chat and the vault](files-from-chat.md) for what to say in a chat.
 
-Both save the same way. The folder is checked first: it must be inside the vault, a directory or a path that does not exist yet below a directory, in a zone that takes new files, and not in a trash; it is created when the first file is saved. The extension follows the content for PNG, JPEG, GIF, WebP, HEIC and PDF: a missing one is added, and one of another of these types or `.bin` is replaced. An existing file is never overwritten, whatever the policy: the same bytes under the name count as already saved, other bytes are refused. A file name loses control characters, gets `_` in place of characters Windows cannot keep in a name, and is cut to 200 bytes; a name Windows reserves, such as CON, gets `_` in front.
+Attachments and uploads share the same checks for the folder and the same rules for ordinary saves. The folder must be inside the vault, in a zone that takes new files, outside the trash. Everkeep can create a missing folder below an existing directory when it saves the first file. The extension follows the content for PNG, JPEG, GIF, WebP, HEIC and PDF. A missing extension is added and one of another of these types or `.bin` is replaced. Identical bytes under an existing name count as already saved. Other bytes are refused in any policy. A file name loses control characters, gets `_` in place of characters Windows cannot keep in a name, and is cut to 200 bytes. A name Windows reserves, such as CON, gets `_` in front.
 
 ### `save_attachments` (off by default)
 
@@ -243,8 +243,9 @@ Both save the same way. The folder is checked first: it must be inside the vault
 | `files` | array | required; 1–20 attached files, each with `download_url` and `file_id`, optionally `mime_type` and `file_name`; ChatGPT fills them in |
 | `directory` | string | required; the folder in the vault |
 | `names` | array of strings | file names in the order of `files`; `""` keeps the file's own name |
+| `unpack` | boolean | optional, default `false`. With `true`, unpack files whose final name ends in `.zip` and whose contents are ZIP |
 
-Offered over HTTP and on stdio, never in the Claude Desktop extension. Downloads each file and saves it byte for byte. A file without a name in `names` or its own `file_name` is called `attachment-` with the time in UTC. All downloads of one call must end within 4 minutes; each file may be up to `max_attachment_bytes`. The rules for the download links are in [security](security.md#files-from-the-chat).
+Offered over HTTP and on stdio, except in the Claude Desktop extension. Each file is downloaded and normally saved byte for byte. A file without a name in `names` or its own `file_name` is called `attachment-` with the time in UTC. Downloads and ZIP staging for one call share a 4-minute deadline. A write to the vault that has begun can finish after the deadline. Each file received may be up to `max_attachment_bytes`. See [security](security.md#files-from-the-chat) for the download rules.
 
 One line per file:
 
@@ -255,6 +256,21 @@ Not saved: notes.pdf - the link has expired or was refused (403) - attach the fi
 ```
 
 `rev` is that of the saved file. When a file that is not saved is among them, the result is marked as an error; the other files are still saved. A saved WebP adds a line that ChatGPT may have compressed the picture, with the way to the original: an upload page when `create_upload_link` is offered, otherwise the `.bin` extension or a ZIP.
+
+With `unpack: true`, `photos.zip` can become a `photos` folder. The result lists up to 30 paths and their revs. If any entries were identical to files already in the vault, the answer gives their count. A refusal names the archive and the reason. For example, an archive with one identical file and one new file can return this result.
+
+```text
+Unpacked: /vault/projects/garden/files/photos - 2 files, 9 bytes
+  /vault/projects/garden/files/photos/a.txt - rev 8ed3f6ad
+  /vault/projects/garden/files/photos/b.txt - rev f44e64e7
+Already there: 1
+```
+
+```text
+Not unpacked: photos.zip - /vault/projects/garden/files/photos/a.txt: the path is taken. Nothing from the archive was saved. It can be saved as it is without unpack.
+```
+
+A disk fault during writing can leave paths that are listed after `Left in the vault:`. See [Archives](files-from-chat.md#archives) for limits and how to ask for unpacking.
 
 A refusal before any download ends with `Nothing was downloaded.`: no files, more than 20, `names` longer than `files`, or a folder that cannot take files:
 
@@ -270,6 +286,7 @@ Error: Refused - a part of the path /vault/notes.md/files is a file, so the fold
 Upload link for /vault/projects/garden/files, valid until 2026-12-17 10:30:00 UTC, up to 20 files:
 https://notes.example.com/upload/<64 hex characters>
 To send a file from a shell: curl -T FILE 'https://notes.example.com/upload/<64 hex characters>/'
+To unpack an archive, select Unpack ZIP files on the page or run: curl -T photos.zip 'https://notes.example.com/upload/<64 hex characters>/photos.zip?unpack=1'
 The chat does not see the upload: tell the user to come back and say when it is done, then check the folder with list_directory_with_sizes.
 ```
 
@@ -281,6 +298,28 @@ The link needs no token. `GET` on it serves the page; `PUT` on the link followed
 
 `status` is `"saved"` or `"already saved"`, and a `note` says when the extension was changed. Refusals carry `ok: false` and an `error`: 400 for a file name that cannot be used, 403 when the vault refuses the folder or the link has taken its files, 409 when another file has the name, 413 over `max_attachment_bytes`, 415 for a compressed body, 500 when the file could not be written. A wrong or expired link gets an empty 404. Where the link's address comes from: [The public address](files-from-chat.md#the-public-address).
 
+With `?unpack=1`, a `.zip` with ZIP contents is unpacked. It takes one of the link's slots, even if all its files are already there. A `.zip` without ZIP contents gets a normal save response with a note. The unpacked response gives the folder, the number of files, the identical files already there, the macOS files left out and the total unpacked size in bytes.
+
+```json
+{"ok":true,"status":"unpacked","path":"projects/garden/files/photos","files":2,"already":1,"left":0,"size":9}
+```
+
+An unpacking refusal carries `ok: false`, `error`, `entry` and `reason`. The entry can be null. 409 means a path is taken, 422 means the ZIP itself was refused, 403 means the vault refused the destination, and 500 means a disk fault or incomplete rollback. The upload page tries the next numbered name on 409.
+
+### `create_download_link` (off by default)
+
+`paths` (required) is an array of 1–100 absolute file or folder paths in the vault. Offered only over HTTP. Folders are taken recursively, with up to 2000 selected files per link. The link lasts up to 60 minutes and can be used repeatedly while it is live. It needs no token.
+
+The answer gives the expiry time and any entries left out. It gives a direct link for one file. For several it gives the page, the ZIP and direct links for up to 20 files. For example:
+
+```text
+Download link for 1 file (9 bytes), valid until 2026-12-22 13:15:00 UTC.
+https://notes.example.com/download/<64 hex characters>/1/plan.txt
+To work with a file, fetch the link with curl or Python. Do not use a browser to fetch it. To look at a picture, use read_media_file. Give the user the link.
+```
+
+`GET` or `HEAD` on the base link opens the download page or gives its headers. The `/<n>/<name>` route serves the numbered file, and `/all.zip` serves the ZIP. A file supports one byte range on `GET`, with status 206 and support for `If-Range`. A changed file is refused with 409 before the transfer starts. If Everkeep detects a change during the transfer, it breaks off the response. A wrong or expired link gets an empty 404. Use `read_text_file` or `read_media_file` when the chat needs the contents rather than the original file.
+
 ## Close pairs
 
 | | |
@@ -291,3 +330,4 @@ The link needs no token. `GET` on it serves the page; `PUT` on the link followed
 | `write_file` / `edit_file` | whole content / part of a file |
 | `move_file` / `copy_file` / `trash_file` | relocate or restore / duplicate, the source stays / discard into the zone's trash |
 | `list_directory` / `directory_tree` | one level / two levels |
+| `create_upload_link` / `create_download_link` | add files to one vault folder / fetch selected original vault files |

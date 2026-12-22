@@ -45,7 +45,7 @@ The address must start with `https://` (`http://` only for `localhost`, `127.0.0
 With OAuth on, the start lines on stderr gain a line that names the address and the number of sign-ins:
 
 ```text
-everkeep 1.4.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.1
+everkeep 1.5.0 on 127.0.0.1:3100, vault /home/me/notes, policies token, doclines 0.1.2
 everkeep: oauth: on, resource https://notes.example.com/mcp, issuer https://notes.example.com, sign-ins 0
 everkeep: policy page: the connector path with /policies in place of /mcp
 ```
@@ -68,7 +68,7 @@ With a prefix, for `https://host.example/everkeep/mcp`:
 - `/.well-known/openid-configuration/everkeep` and `/.well-known/openid-configuration`
 - the same paths under the prefix: `/everkeep/.well-known/…` and `/everkeep/oauth/…`
 
-With [upload links](files-from-chat.md#the-upload-page) on, also `/upload/` and everything below it. With a prefix, the links include it (/everkeep/upload/…) unless `upload_public_url` says otherwise; Everkeep accepts an upload path with or without the prefix.
+Also pass `/upload/` for [upload links](files-from-chat.md#the-upload-page) and `/download/` for [download links](files-from-chat.md#files-back-from-the-vault), including everything below each enabled path. With a prefix, links include it by default, for example `/everkeep/upload/` and `/everkeep/download/`. Use `upload_public_url` to set a different public address for both. Everkeep accepts these routes with or without the configured prefix.
 
 Any other path under `/.well-known/` still gets 404. On a server that listens on `127.0.0.1`, the public name must be in `allowed_hosts` for these paths too, as for `/mcp`: see [remote access](remote-access.md#without-docker).
 

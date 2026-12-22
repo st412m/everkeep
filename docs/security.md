@@ -4,7 +4,7 @@ What protects the server and the vault: the token, where the server listens, the
 
 ## The token
 
-Everything over HTTP needs the token. It comes in one of two ways:
+MCP requests over HTTP need the token or an OAuth access token. The Everkeep token comes in one of two ways:
 
 - in a header on `/mcp`: `Authorization: Bearer <token>` — for claude.ai custom connectors and every other client that can send headers;
 - in the path: `/private_<token>/mcp` — for clients that cannot send headers.
@@ -28,7 +28,7 @@ There are no user accounts: whoever has the token has the server. With OAuth on,
 
 By default `everkeep serve` listens on `127.0.0.1`, so only programs on the same computer reach it. On such a local address it also refuses, with 403, any request whose `Host` or `Origin` header is not local. A website in your browser cannot use a DNS trick to send requests to it. The names in `allowed_hosts` are accepted as well: the public name of your own tunnel or proxy on the same computer, which forwards requests only after TLS.
 
-On any other address (`--host 0.0.0.0`, and inside the Docker image) these checks are off and the token alone protects the server; the start line says so. Publish the port only to `127.0.0.1` on the host (`-p 127.0.0.1:3100:3100`), and reach it from outside only through TLS: a tunnel or a reverse proxy, see [remote access](remote-access.md). Everkeep itself speaks plain HTTP.
+On any other address (`--host 0.0.0.0`, and inside the Docker image) these checks are off. MCP requests still need authorization, and upload and download routes require a live link. Publish the port only to `127.0.0.1` on the host (`-p 127.0.0.1:3100:3100`), and reach it from outside only through TLS. Everkeep itself speaks plain HTTP. See [remote access](remote-access.md) for a tunnel or a reverse proxy.
 
 ## The vault boundary
 
@@ -58,7 +58,7 @@ In the Home Assistant app the page runs in the same process on its own port, rea
 
 ## Files from the chat
 
-Both features are off by default; see [Files from the chat](files-from-chat.md). They put files into the vault through the same checks as `write_file` for a new file: the vault boundary, read-only zones, marker names and the trash. They never overwrite a file, whatever the policy.
+File transfers are off by default. Attachments and uploads put files into the vault. They check the vault boundary, read-only zones, marker names and the trash, and create new files only. Download links let people or chat tools fetch selected originals from the vault. See [Files between the chat and the vault](files-from-chat.md).
 
 ### Downloads (`save_attachments`)
 
@@ -70,7 +70,7 @@ With `save_attachments` on, Everkeep downloads the files a client names. A downl
 - answer 200 at once. Redirects are not followed; any other status is a refusal;
 - send the file uncompressed, no larger than `max_attachment_bytes` (100 MB by default). The size is checked in the header and counted while the file arrives.
 
-All downloads of one call must end within 4 minutes. A download waits in `<state_dir>/incoming` and is removed there whether it is saved or not.
+Downloads and ZIP staging for one call share a 4-minute deadline. A write to the vault that has begun can finish after the deadline. Files wait in `<state_dir>/incoming` until Everkeep saves or refuses them. The startup sweep can remove temporary files that were still busy at cleanup.
 
 Which hosts are allowed depends on who makes the call. In a call from ChatGPT, ChatGPT itself fills in the link from the attached file; the model sees only a string, and in our tests it could not point it elsewhere, and ChatGPT's storage hosts change without notice. So any host is accepted there. Everkeep recognises such a call by ChatGPT's own fields in the request (`openai/userAgent` and `openai/subject`). In a call from any other client the model writes the link itself, so the host must be one of ChatGPT's storage hosts (under oaiusercontent.com, and its Azure storage accounts under blob.core.windows.net) or one named in `attachment_hosts`.
 
@@ -81,15 +81,30 @@ A link is 32 random bytes. Everkeep keeps it in memory only, as its SHA-256, so 
 Whoever holds a link can, until it expires:
 
 - open the upload page, which shows the folder's path inside the vault, the time left and the files left;
-- add up to 20 files of at most `max_attachment_bytes` each to that folder.
+- send up to 20 files of at most `max_attachment_bytes` each to that folder. Each unpacked ZIP takes one slot.
 
 They cannot read, list, replace or remove anything, choose another folder, or reach the tools. A link lives 15 minutes; at most 50 live at once, and making another drops the oldest. A wrong or expired link gets an empty 404, like any wrong path. On a server listening on `127.0.0.1` the `Host` and `Origin` checks apply to the page as well.
 
 The page loads nothing from elsewhere and keeps nothing in the browser. It is sent with `no-store`, no referrer, a content security policy that allows only its own script and requests to its own address, and may not be shown inside a frame. The request log writes the path of an upload as `/upload/***`, and the log line of an upload carries its size and outcome only, never the link, a file name or a path.
 
+### Download links (`create_download_link`)
+
+A link opens just the selected files, their download page and their ZIP. Access is limited to fetching those files. Uploads and tool calls require their own authorization. The link needs no token. Its 32 random bytes are stored in memory as a SHA-256 hash with the selection and expiry. It lasts 60 minutes. At most 50 download links can live at once, and making another drops the oldest. A restart clears the links. A transfer already underway can finish after expiry.
+
+Everkeep checks paths at link creation and again when serving. It checks every step of the real path for trash before applying a marker there. The server checks the resolved target, size, modification time and change time, including on the open file. It checks the file again before sending its last piece. A same-size rewrite with the modification time restored within one tick of the file system's clock can escape detection. A detected change before a transfer gets 409. During a transfer it breaks off the response. For a ZIP, all files are checked before the headers go out.
+
+Vault files are sent as downloads with the attachment disposition, `application/octet-stream` and `nosniff`. Everkeep serves the download page from its own template. The page loads nothing from elsewhere, stores nothing in the browser, and uses `no-store`, no referrer and a content security policy that blocks framing. The request log masks the link path and query as `/download/***`. The transfer log records bytes and outcome.
+
+### Archives
+
+Everkeep reads one ZIP at a time into temporary files with random names in `incoming`. It checks entry names, encryption, compression methods, file types and case or Unicode name collisions. It compares each local header's name, method and encryption flag with the central directory. Entry data must fit before the central directory and must use separate regions of the archive. Everkeep checks sizes and CRC-32 while unpacking. It checks the names and headers of macOS service entries and skips their contents.
+
+The limits are 2000 files, 1 GiB unpacked, 20000 entries including folders, 100 path segments per name and 4 MiB of ZIP names. Everkeep checks free space where it can query it. No archive file is written into the vault until ZIP checks and destination checks are complete. Everkeep refuses policy markers, read-only or broken-policy zones, trash, symlinks inside the archive destination and other conflicts. Identical existing files are left untouched. If a disk fault interrupts writing, the answer lists any paths it could not remove after `Left in the vault:`.
+
 ### What stays open
 
-- Anyone who has an upload link can add files to its folder until it expires: up to 20 files of `max_attachment_bytes`, 2 GB with the defaults. Treat a link like a short-lived key to that folder.
+- Anyone who has an upload link can send up to 20 files to its folder while the link is live. Each request can carry up to `max_attachment_bytes`. Each ZIP can expand to up to 1 GiB. Treat a link like a short-lived key to that folder.
+- A download link is a short-lived key to exactly the selected files. Anyone with the link can fetch them while it is live. `download_links` is off by default.
 - Accepting any host in ChatGPT's calls relies on ChatGPT filling in the link itself. If that changed, a model misled by a text could make Everkeep send a request to a public address of someone's choice. `save_attachments` is off by default, and ChatGPT asks for permission before it runs.
 - A client that has the token can mark its own call as ChatGPT's and so make Everkeep download from any public `https` host. Those downloads still follow every rule above and only end up in the vault; the token already allows writing there.
 

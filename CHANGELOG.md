@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.5.0 — unreleased
+
+### Added
+
+- **`create_download_link`** is available over HTTP when `download_links` or `EVERKEEP_DOWNLOAD_LINKS` is `true`. A link lasts 60 minutes and covers up to 2000 vault files. One file gets a direct link. For several files there is a download page and a streamed ZIP. Individual file downloads can resume with `Range` and `If-Range`. Ask for a new link if a file has changed. Folder downloads leave out symlinks, policy markers, trash, unreadable entries and special files.
+- **ZIP unpacking** is available with `unpack: true` in `save_attachments`, the **Unpack ZIP files** checkbox, or `?unpack=1` on a `PUT` to an upload link. The folder takes the archive's name. Everkeep normalizes Unicode names and keeps the file extensions. It checks the whole archive and its destinations before writing. The limits are 2000 files, 1 GiB unpacked, 20000 entries including folders, 100 path segments per name and 4 MiB of ZIP names. Passwords, unsupported compression, unsafe names, damaged ZIPs, taken paths and destinations barred by policy all cause refusals. Identical files are already there, and macOS service files are left out. A write failure reports `Left in the vault:` if any paths could not be rolled back.
+- `check-config` shows `save_attachments`, `upload_links` and `download_links`. The start log names the features that are on. Transfer logs show byte counts and outcomes, including unpacked file counts. The request log masks download paths as `/download/***` and marks them `(download)`.
+
+### Changed
+
+- The Docker image uses Node 22.24.0.
+- `doclines` 0.1.2 reads HTML with an internal subset in its DOCTYPE without leaving `]>` in the extracted text.
+- Two new dependencies handle ZIP files. `yauzl` reads them and `yazl` writes them. Both use the MIT license and run without native code.
+- `upload_public_url` sets the public address for both upload and download links.
+- With `download_links` on, a proxy or tunnel that passes only chosen paths must also pass `/download/` and everything below it. If you use a path prefix, put it before `/download/`.
+
+### Fixed
+
+- When a copy fails in `save_attachments` or an upload, Everkeep leaves a file placed at the target by another writer alone.
+
+### Security
+
+- A download link lets anyone who has it fetch the selected files for up to 60 minutes. Everkeep checks each file again when serving it and sends vault files as attachments.
+- ZIP checks cover names, entry boundaries, headers, sizes and checksums. Everkeep unpacks one archive at a time into temporary files and checks every destination before touching the vault.
+
 ## 1.4.0 — 2026-12-17
 
 ### Added

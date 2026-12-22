@@ -7,12 +7,12 @@
     "url": "https://github.com/st412m/everkeep",
     "source": "github"
   },
-  "version": "1.4.0",
+  "version": "1.5.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "everkeep",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "transport": {
         "type": "stdio"
       },
@@ -42,6 +42,14 @@
         {
           "name": "EVERKEEP_UPLOAD_LINKS",
           "description": "true offers the tool create_upload_link (upload pages for a folder); only when the server runs over HTTP with everkeep serve, not on stdio as started here; default false",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "EVERKEEP_DOWNLOAD_LINKS",
+          "description": "true offers the tool create_download_link (download links for vault files); only when the server runs over HTTP with everkeep serve, not on stdio as started here; default false",
           "isRequired": false,
           "isSecret": false,
           "format": "boolean",
