@@ -995,7 +995,7 @@ const TOOLS = [
 const SAVE_ATTACHMENTS_TOOL = {
   name: 'save_attachments',
   ...meta('Save attached files', { readOnly: false, destructive: false, idempotent: true, openWorld: true }),
-  description: 'Save files the user attached to the chat, or files you made, into the vault, byte for byte. Call it only when the user has asked to save or has agreed. If a file belongs to ongoing work and the user has not said whether to keep it, answer first, then ask once whether to save it, naming the folder. For a one-off file (a screenshot to explain, a picture to describe) neither save nor ask. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten: if the name is taken by another file, pass names to choose a different one.',
+  description: 'Save files the user attached to the chat, or files you made, into the vault, byte for byte. Call it only when the user has asked to save or has agreed. If a file belongs to ongoing work and the user has not said whether to keep it, answer first, then ask once whether to save it, naming the folder. For a one-off file (a screenshot to explain, a picture to describe) neither save nor ask. With unpack, a ZIP becomes a folder with its files instead of the archive. If the user has not chosen how to save a ZIP, ask once, together with any other questions about saving it. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten: if the name is taken by another file, pass names to choose a different one.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1017,6 +1017,7 @@ const SAVE_ATTACHMENTS_TOOL = {
       },
       directory: { type: 'string', description: 'Folder in the vault; created when missing' },
       names: { type: 'array', items: { type: 'string' }, description: 'File names in the order of files; "" keeps the original name' },
+      unpack: { type: 'boolean', default: false, description: 'Unpack ZIP files into folders' },
     },
     required: ['files', 'directory'],
     additionalProperties: false,
@@ -1028,7 +1029,7 @@ const SAVE_ATTACHMENTS_TOOL = {
 const UPLOAD_LINK_TOOL = {
   name: 'create_upload_link',
   ...meta('Create an upload link', { readOnly: false, destructive: false, idempotent: false, openWorld: false }),
-  description: 'Create a link to an upload page for one folder of the vault: 15 minutes, up to 20 files. Use it when the user asks for an upload page, wants to add files from a phone or computer, or needs original photos that the chat would compress; give the user the link. If you hold the file yourself and can send HTTP requests, send it to the link with curl instead. Call it only when the user has asked to save or add files, or has agreed. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten.',
+  description: 'Create a link to an upload page for one folder of the vault: 15 minutes, up to 20 files. The page can unpack ZIP files. Use it when the user asks for an upload page, wants to add files from a phone or computer, or needs original photos that the chat would compress; give the user the link. If you hold the file yourself and can send HTTP requests, send it to the link with curl instead. Call it only when the user has asked to save or add files, or has agreed. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1246,8 +1247,6 @@ async function storeFile(dir, name, d) {
           outcome = 'saved';
         } catch (e) {
           if (e.code === 'EEXIST' && attempt < 2) continue;
-          // With COPYFILE_EXCL anything at the target now was made by this copy.
-          if (e.code !== 'EEXIST') await fs.promises.unlink(target.path).catch(() => {});
           throw e;
         }
       }
@@ -1261,11 +1260,324 @@ async function storeFile(dir, name, d) {
   }
 }
 
+const ZIP_NAME = /\.zip$/i;
+const ZIP_NOT_RECOGNIZED = 'saved as a file because it has no ZIP signature';
+let archiveQueue = Promise.resolve();
+
+function archiveUpload(name, head, unpack) {
+  if (!unpack || !ZIP_NAME.test(name)) return {};
+  return require('./archive').isZip(head) ? { archive: true } : { note: ZIP_NOT_RECOGNIZED };
+}
+
+function vaultRelative(p) {
+  return path.relative(R.root.path, p.path).split(path.sep).join('/');
+}
+
+class ArchiveStoreError extends Error {
+  constructor(status, reason, entry = null) {
+    super(reason);
+    this.status = status;
+    this.entry = entry;
+  }
+}
+
+function archiveDiskError(e, action, entry) {
+  const code = /^[A-Z][A-Z_0-9]{0,40}$/.test(e?.code) ? ` (${e.code})` : '';
+  return new ArchiveStoreError(500, e?.code === 'ENOSPC' ? 'not enough disk space' : `could not ${action}${code}`, entry);
+}
+
+function archiveTaken(p, count = 1) {
+  return new ArchiveStoreError(409, `the path is taken${count > 1 ? ` (${count - 1} more conflicts)` : ''}`, p);
+}
+
+async function archiveStat(p) {
+  try { return await fs.promises.lstat(p.path, { bigint: true }); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+}
+
+function guardArchiveTarget(p, memo) {
+  try {
+    assertNotMarker(p, 'written');
+    const target = resolveSafe(p.path);
+    const real = SP.canonical(target);
+    assertNotMarker(real, 'written');
+    if (!P.policyOutsideTrash(real, false, R.root, memo)) throw new Error('in the trash');
+    guardNewFile(target, memo);
+  } catch (e) {
+    if (e.code && !['ENOENT', 'ENOTDIR'].includes(e.code)) throw e;
+    const reason = e.message;
+    const safeReason = reason === 'in the trash' || reason.includes('into the trash') ? 'in the trash'
+      : reason.startsWith(`${P.POLICY_FILE} cannot`) ? 'a policy marker'
+        : reason.includes(' is read-only by policy') ? 'read-only by policy'
+          : reason.startsWith('Refused ') ? 'broken policy marker' : 'the vault refused the path';
+    throw new ArchiveStoreError(403, safeReason, p);
+  }
+}
+
+function checkArchiveTime(signal) {
+  if (signal?.aborted) throw new ArchiveStoreError(422, 'unpacking was aborted');
+}
+
+// Inspect parents first so a file or symlink blocking a directory is a
+// conflict even on file systems that reject stat calls below it.
+async function planArchive(folder, staged, flatten, memo, signal) {
+  assertNotMarkerForArchive(folder);
+  const root = { p: R.root, dev: (await archiveStat(R.root)).dev };
+  root.nearest = root;
+  const dirs = new Map([[R.root.path, root]]);
+  const conflicts = new Map();
+  const space = new Map();
+  const files = [];
+
+  async function inspectDir(parent, name) {
+    const p = SP.child(parent.p, name);
+    if (dirs.has(p.path)) return dirs.get(p.path);
+    const st = parent.nearest === parent ? await archiveStat(p) : null;
+    if (st && !st.isDirectory()) {
+      conflicts.set(p.path, p);
+      dirs.set(p.path, null);
+      return null;
+    }
+    const node = { p, parent, dev: st?.dev, nearest: parent.nearest };
+    if (st) node.nearest = node;
+    dirs.set(p.path, node);
+    return node;
+  }
+
+  const prefix = vaultRelative(folder).split('/');
+  for (const data of staged) {
+    checkArchiveTime(signal);
+    const names = data.path.split('/');
+    const leaf = names.pop();
+    const parts = prefix.concat(flatten ? names.slice(1) : names);
+    let node = dirs.get(R.root.path);
+    for (const name of parts) {
+      node = await inspectDir(node, name);
+      if (!node) break;
+    }
+    if (!node) continue;
+    const p = SP.child(node.p, leaf);
+    const st = node.nearest === node ? await archiveStat(p) : null;
+    if (st && !st.isFile()) { conflicts.set(p.path, p); continue; }
+    guardArchiveTarget(p, memo);
+    const same = st ? await sameContent(p, data.size, data.sha256) : null;
+    if (same === false) { conflicts.set(p.path, p); continue; }
+    if (!same) {
+      const { dev, p: nearest } = node.nearest;
+      if (!space.has(dev)) space.set(dev, { bytes: 0n, nearest: new Set() });
+      const disk = space.get(dev);
+      disk.nearest.add(nearest.path);
+      disk.bytes += BigInt(data.size);
+    }
+    files.push({ p, node, data, already: same === true });
+  }
+  if (conflicts.size) throw archiveTaken(conflicts.values().next().value, conflicts.size);
+  for (const { nearest, bytes } of space.values()) {
+    for (const p of nearest) {
+      const st = await fs.promises.statfs(p, { bigint: true }).catch(() => null);
+      if (!st) continue;
+      if (st.bavail * st.bsize < bytes)
+        throw new ArchiveStoreError(500, 'not enough free space in the vault', folder);
+      break;
+    }
+  }
+  return files;
+}
+
+function assertNotMarkerForArchive(p) {
+  if (vaultRelative(p).split('/').some(s => SP.sameName(s, P.POLICY_FILE)))
+    throw new ArchiveStoreError(403, 'a policy marker', p);
+}
+
+function archiveLocation(p) {
+  let real;
+  try { real = SP.canonical(resolveSafe(p.path)).path; }
+  catch (e) {
+    if (!e.code || e.code === 'ENOTDIR') return false;
+    throw e;
+  }
+  // A missing tail cannot be compared by inode. Compare the existing parent
+  // when realpath only changed the spelling of an ancestor.
+  let expected = p.path;
+  while (!SP.samePath(expected, real)) {
+    if (path.basename(expected) !== path.basename(real) || path.dirname(expected) === expected) return false;
+    expected = path.dirname(expected);
+    real = path.dirname(real);
+  }
+  return true;
+}
+
+function sameIdentity(a, b) {
+  return a && b && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+}
+
+function sameFileStamp(a, b) {
+  return a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+async function rollbackArchive(written, madeDirs, left) {
+  async function remove(p, fn) {
+    try { await fn(); }
+    catch (e) { if (e.code !== 'ENOENT') left.add(vaultRelative(p)); }
+  }
+  for (const { p, data, stamp } of written.reverse()) {
+    await remove(p, async () => {
+      const current = await archiveStat(p);
+      if (!current) return;
+      if (!stamp || !current.isFile() || !archiveLocation(p) ||
+          (sameIdentity(stamp, current) && !sameFileStamp(stamp, current)) ||
+          !await sameContent(p, data.size, data.sha256)) throw archiveTaken(p);
+      const last = await archiveStat(p);
+      if (!last) return;
+      if (!last.isFile() || !sameFileStamp(current, last) || !archiveLocation(p)) throw archiveTaken(p);
+      await fs.promises.unlink(p.path);
+    });
+  }
+  for (const { p, stamp } of madeDirs.reverse()) {
+    await remove(p, async () => {
+      const current = await archiveStat(p);
+      if (!current) return;
+      if (!current.isDirectory() || !sameIdentity(stamp, current) || !archiveLocation(p)) throw archiveTaken(p);
+      await fs.promises.rmdir(p.path);
+    });
+  }
+}
+
+async function writeArchive(files, dir, base, memo, signal, written, madeDirs, left) {
+  const ready = new Set([R.root.path]);
+  let writing = false;
+  const beginWriting = () => {
+    if (!writing) checkArchiveTime(signal);
+    writing = true;
+  };
+
+  async function makeDir(node) {
+    const { p } = node;
+    if (ready.has(p.path)) return;
+    await makeDir(node.parent);
+    if (!archiveLocation(node.parent.p)) throw archiveTaken(node.parent.p);
+    const st = await archiveStat(p);
+    if (!st) {
+      beginWriting();
+      try {
+        await fs.promises.mkdir(p.path);
+        const record = { p, stamp: null };
+        madeDirs.push(record);
+        record.stamp = await archiveStat(p);
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw archiveDiskError(e, 'create folder', p);
+        if (!(await archiveStat(p))?.isDirectory()) throw archiveTaken(p);
+      }
+    } else if (!st.isDirectory()) throw archiveTaken(p);
+    ready.add(p.path);
+  }
+
+  let already = 0;
+  for (const file of files) {
+    const { p, data, node } = file;
+    if (!writing) checkArchiveTime(signal);
+    if (!SP.samePath(base.path, SP.canonical(dir).path)) throw archiveTaken(dir);
+    if (!archiveLocation(node.p)) throw archiveTaken(node.p);
+    const same = await sameContent(p, data.size, data.sha256);
+    if (same) { already++; continue; }
+    if (same === false || file.already) throw archiveTaken(p);
+    guardArchiveTarget(p, memo);
+    await makeDir(node);
+    if (!archiveLocation(node.p)) throw archiveTaken(node.p);
+    beginWriting();
+    try { await fs.promises.copyFile(data.file, p.path, fs.constants.COPYFILE_EXCL); }
+    catch (e) {
+      if (e.code === 'EEXIST') {
+        if (await sameContent(p, data.size, data.sha256)) { already++; continue; }
+        throw archiveTaken(p);
+      }
+      if (await archiveStat(p).catch(() => true)) left.add(vaultRelative(p));
+      throw archiveDiskError(e, 'write file', p);
+    }
+    const record = { p, data, stamp: null };
+    written.push(record);
+    await giveNewFileMode(p);
+    record.stamp = await archiveStat(p);
+  }
+  if (!writing) checkArchiveTime(signal);
+  return already;
+}
+
+// Shares the archive turn across both upload routes, through cleanup. A timed
+// out attachment can discard its own download before its turn starts.
+async function storeArchive(dir, name, d, signal) {
+  const A = require('./attachments');
+  const ZIP = require('./archive');
+  const before = archiveQueue;
+  const turn = Promise.withResolvers();
+  archiveQueue = before.then(() => turn.promise);
+  const aborted = Promise.withResolvers();
+  const onAbort = () => aborted.resolve();
+  let staged = [], result, error, cleanupDeferred = false;
+  const written = [], madeDirs = [], left = new Set();
+  try {
+    checkArchiveTime(signal);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    await Promise.race([before, aborted.promise]);
+    checkArchiveTime(signal);
+    const unpacked = await ZIP.unpack(d.file, { dir: path.dirname(d.file), charset: TEXT_CODEC.name, signal });
+    if (!unpacked.ok) throw new ArchiveStoreError(unpacked.io ? 500 : 422, unpacked.reason, unpacked.entry);
+    staged = unpacked.files;
+    const base = SP.canonical(dir);
+    const folderName = A.cleanName(name.slice(0, -4), 'archive');
+    const folder = SP.child(base, folderName);
+    const flatten = staged.every(f => f.path.includes('/') && SP.sameName(f.path.split('/')[0], folderName));
+    const memo = new Map();
+    const files = await planArchive(folder, staged, flatten, memo, signal);
+    const already = await writeArchive(files, dir, base, memo, signal, written, madeDirs, left);
+    const entries = files.map(({ p, data }) => ({ path: vaultRelative(p), rev: data.sha256.slice(0, 8) }));
+    const size = staged.reduce((n, file) => n + file.size, 0);
+    result = { ok: true, status: 'unpacked', path: vaultRelative(folder), files: entries.length, already, left: unpacked.left, size, entries };
+  } catch (e) {
+    error = e instanceof ArchiveStoreError ? e : archiveDiskError(e, 'store archive');
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    try { await ZIP.discard([{ file: d.file }, ...staged]); }
+    catch (e) {
+      // The incoming sweep can remove temporary files left by a finished save.
+      cleanupDeferred = true;
+      if (!result) error = new ArchiveStoreError(500, e.message);
+    }
+    try {
+      if (error) await rollbackArchive(written, madeDirs, left);
+    } finally {
+      turn.resolve();
+    }
+  }
+  if (!error) return { ...result, cleanupDeferred };
+  const target = typeof error.entry === 'string' ? null : error.entry;
+  const entry = target ? vaultRelative(target) : error.entry;
+  const remaining = [...left];
+  return { ok: false, status: remaining.length ? 500 : error.status, entry, target, reason: error.message, remaining, cleanupDeferred };
+}
+
+function archiveErrorText(r, { fullPaths = false } = {}) {
+  const entry = fullPaths && r.target ? r.target.path : r.entry && shownName(r.entry);
+  const remaining = fullPaths ? r.remaining.map(p => path.join(ALLOWED_DIR, p)) : r.remaining;
+  const outcome = remaining.length ? `Left in the vault: ${remaining.join(', ')}.` : 'Nothing from the archive was saved.';
+  return `${entry ? `${entry}: ` : ''}${r.reason}. ${outcome}`;
+}
+
+function archiveLogReason(r) {
+  let reason;
+  if (r.ok) reason = `${r.files} files`;
+  else if (r.status === 403) reason = 'the vault refused the target';
+  else if (r.status === 409) reason = 'the path is taken';
+  else if (r.status === 500) reason = 'could not store the archive';
+  else reason = r.reason === 'unpacking was aborted' ? r.reason : 'invalid ZIP';
+  return r.cleanupDeferred ? `${reason}, temporary cleanup deferred` : reason;
+}
+
 // uploads: create_upload_link is offered for this request; the WebP line then
 // points to it.
 async function saveAttachments(args, { anyHost = false, uploads = false } = {}) {
   const A = require('./attachments');
-  const { files, directory, names } = args;
+  const { files, directory, names, unpack = false } = args;
   if (!Array.isArray(files) || files.length < 1 || files.length > ATTACH_MAX_FILES)
     throw new Error(`files must be an array of 1 to ${ATTACH_MAX_FILES} attached files. Nothing was downloaded.`);
   if (typeof directory !== 'string' || directory === '')
@@ -1274,6 +1586,7 @@ async function saveAttachments(args, { anyHost = false, uploads = false } = {}) 
     throw new Error('names must be an array of strings. Nothing was downloaded.');
   if (names !== undefined && names.length > files.length)
     throw new Error(`names has ${names.length} entries for ${files.length} file(s). Nothing was downloaded.`);
+  if (typeof unpack !== 'boolean') throw new Error('unpack must be true or false. Nothing was downloaded.');
 
   // The folder is checked before any download; it is created only for a file
   // that is saved.
@@ -1314,7 +1627,24 @@ async function saveAttachments(args, { anyHost = false, uploads = false } = {}) 
     });
     if (!d.ok) { refuse(d.reason); continue; }
     size = d.size;
+    const zip = archiveUpload(name, d.head, unpack);
+    if (zip.archive) {
+      const r = await storeArchive(dir, name, d, signal);
+      if (r.ok) {
+        lines.push(`Unpacked: ${path.join(ALLOWED_DIR, r.path)} - ${r.files} files, ${r.size} bytes`);
+        for (const f of r.entries.slice(0, 30)) lines.push(`  ${path.join(ALLOWED_DIR, f.path)} - rev ${f.rev}`);
+        if (r.files > 30) lines.push(`  ... ${r.files - 30} more`);
+        if (r.already) lines.push(`Already there: ${r.already}`);
+        if (r.left) lines.push(`macOS service files left out: ${r.left}`);
+      } else {
+        failed++;
+        lines.push(`Not unpacked: ${name} - ${archiveErrorText(r, { fullPaths: true })} It can be saved as it is without unpack.`);
+      }
+      attachmentLog(host, size, r.ok ? 'unpacked' : 'refused', archiveLogReason(r));
+      continue;
+    }
     const r = await storeFile(dir, name, d);
+    const note = zip.note ? ` - ${zip.note}` : '';
     shown = r.name;
     if (r.status === 'refused') {
       refuse(r.reason, 'the vault refused the target');
@@ -1323,10 +1653,10 @@ async function saveAttachments(args, { anyHost = false, uploads = false } = {}) 
     } else if (r.status === 'taken') {
       refuse(`${r.target.path} already exists with other content - nothing was overwritten; pass names to choose another name`, 'the name is taken by another file');
     } else if (r.status === 'already') {
-      lines.push(`Already saved: ${r.target.path} · rev ${r.rev}`);
+      lines.push(`Already saved: ${r.target.path} · rev ${r.rev}${note}`);
       attachmentLog(host, size, 'already saved');
     } else {
-      lines.push(`Saved: ${r.target.path} · ${size} bytes · rev ${r.rev}${r.name !== name ? ` · renamed from ${name}` : ''}`);
+      lines.push(`Saved: ${r.target.path} · ${size} bytes · rev ${r.rev}${r.name !== name ? ` · renamed from ${name}` : ''}${note}`);
       attachmentLog(host, size, 'saved');
       if (r.type === 'webp') webp = true;
     }
@@ -1358,6 +1688,7 @@ function createUploadLink(args, request) {
     `Upload link for ${dir.path}, valid until ${until} UTC, up to ${link.maxFiles} files:`,
     link.url,
     `To send a file from a shell: curl -T FILE '${link.url}/'`,
+    `To unpack an archive, select Unpack ZIP files on the page or run: curl -T photos.zip '${link.url}/photos.zip?unpack=1'`,
     'The chat does not see the upload: tell the user to come back and say when it is done, then check the folder with list_directory_with_sizes.',
   ].join('\n') }];
 }
@@ -2087,7 +2418,8 @@ if (GREP_WORKER) {
 module.exports = {
   init, TOOLS, handleMcpRequest,
   negotiateProtocolVersion, LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSIONS,
-  isModernRequest, metaVersion, handleModernRequest, serverInstructions, storeFile,
+  isModernRequest, metaVersion, handleModernRequest, serverInstructions, storeFile, storeArchive,
+  archiveUpload, archiveErrorText, archiveLogReason,
   // The vault as init() resolved it.
   vaultPath: () => ALLOWED_DIR,
   // Tests only: the share of the grep time spent extracting documents.

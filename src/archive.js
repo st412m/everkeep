@@ -38,9 +38,14 @@ const statFd = promisify(fs.fstat);
 const readFd = promisify(fs.read);
 
 class Refusal extends Error {
-  constructor(reason, entry = null) {
+  constructor(reason, entry = null, io = false) {
     super(reason);
     this.entry = entry;
+    this.io = io;
+  }
+
+  result() {
+    return { ok: false, entry: this.entry, reason: this.message, ...(this.io && { io: true }) };
   }
 }
 
@@ -55,11 +60,11 @@ function abortIfNeeded(signal) {
 
 function diskReason(err, action, entry = null) {
   const code = /^[A-Z][A-Z_0-9]{0,40}$/.test(err?.code) ? ` (${err.code})` : '';
-  return new Refusal(err?.code === 'ENOSPC' ? 'not enough disk space' : `could not ${action}${code}`, entry);
+  return new Refusal(err?.code === 'ENOSPC' ? 'not enough disk space' : `could not ${action}${code}`, entry, true);
 }
 
 function zipReason(err, entry = null) {
-  if (err instanceof Refusal) return err.entry === null && entry !== null ? new Refusal(err.message, entry) : err;
+  if (err instanceof Refusal) return err.entry === null && entry !== null ? new Refusal(err.message, entry, err.io) : err;
   if (err?.code === 'ABORT_ERR') return new Refusal('unpacking was aborted');
   if (err?.syscall || err?.path) return diskReason(err, 'read ZIP', entry);
   const detail = String(err?.message || '').replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 130);
@@ -310,7 +315,7 @@ async function preflight(fd, zip, end, charset, signal, limits) {
 async function checkSpace(dir, declared) {
   let stat;
   try { stat = await fs.promises.statfs(dir, { bigint: true }); } catch { return; }
-  if (stat.bavail * stat.bsize < BigInt(declared)) throw new Refusal('not enough free space for the declared size');
+  if (stat.bavail * stat.bsize < BigInt(declared)) throw new Refusal('not enough free space for the declared size', null, true);
 }
 
 async function writeChunk(handle, chunk, entry) {
@@ -420,19 +425,17 @@ async function unpack(file, { dir, charset, signal, limits: givenLimits } = {}) 
     abortIfNeeded(signal);
     result = { ok: true, files: staged, left };
   } catch (e) {
-    const failed = zipReason(e);
-    result = { ok: false, entry: failed.entry, reason: failed.message };
+    result = zipReason(e).result();
   } finally {
     try {
       if (zip) await closeZip(zip);
       else if (fd !== undefined) await closeFd(fd);
     } catch (e) {
-      const failed = diskReason(e, 'close ZIP');
-      result = { ok: false, entry: failed.entry, reason: failed.message };
+      result = diskReason(e, 'close ZIP').result();
     }
     if (!result.ok) {
       try { await discard(staged); }
-      catch (e) { result = { ok: false, entry: result.entry, reason: e.message }; }
+      catch (e) { result = zipReason(e, result.entry).result(); }
     }
   }
   return result;

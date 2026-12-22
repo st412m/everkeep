@@ -55,20 +55,6 @@ function markerOnPath(p, root) {
   return path.relative(root.path, p.path).split(path.sep).some(name => SP.sameName(name, P.POLICY_FILE));
 }
 
-// Check each path step before applying its marker, so a marker in the trash
-// cannot make the trash that contains it visible.
-function downloadPolicy(real, isDir, root, memo) {
-  let at = root;
-  let policy = P.applyMarker(P.unrestricted(), at, memo);
-  const parts = path.relative(root.path, real.path).split(path.sep).filter(Boolean);
-  for (let i = 0; i < parts.length; i++) {
-    at = SP.child(at, parts[i]);
-    if (P.inTrash(at.path, P.trashDirOf(policy))) refusePath(real.path, 'in the trash');
-    if (i < parts.length - 1 || isDir) policy = P.applyMarker(policy, at, memo);
-  }
-  return policy;
-}
-
 async function inspect(raw, resolver, memo) {
   const p = resolver.resolveSafe(raw);
   if (markerOnPath(p, resolver.root)) refusePath(p.path, 'a policy marker');
@@ -77,7 +63,8 @@ async function inspect(raw, resolver, memo) {
   if (!st.isFile() && !st.isDirectory()) refusePath(p.path, 'not a file or folder');
   const real = SP.canonical(p);
   if (markerOnPath(real, resolver.root)) refusePath(p.path, 'a policy marker');
-  const policy = downloadPolicy(real, st.isDirectory(), resolver.root, memo);
+  const policy = P.policyOutsideTrash(real, st.isDirectory(), resolver.root, memo);
+  if (!policy) refusePath(real.path, 'in the trash');
   return { p, real, st, policy };
 }
 

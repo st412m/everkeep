@@ -222,6 +222,20 @@ function inTrash(p, trashDir) {
   return segs.length >= depth && isTrashAt(segs.slice(0, depth).join(path.sep), trashDir);
 }
 
+// Check each step of a canonical path before applying its marker. A marker
+// inside a trash folder cannot expose the folder that contains it.
+function policyOutsideTrash(real, isDir, root, memo) {
+  let at = root;
+  let policy = applyMarker(unrestricted(), at, memo);
+  const parts = path.relative(root.path, real.path).split(path.sep).filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    at = SP.child(at, parts[i]);
+    if (inTrash(at.path, trashDirOf(policy))) return null;
+    if (i < parts.length - 1 || isDir) policy = applyMarker(policy, at, memo);
+  }
+  return policy;
+}
+
 // ---------------------------------------------------------------------------
 // Trash name stamping
 // ---------------------------------------------------------------------------
@@ -319,7 +333,7 @@ function findMarkerDirs(root, memo, opts) {
 module.exports = {
   POLICY_FILE, OVERWRITE_MODES, DEFAULT_TRASH, SKIP_DIRS,
   unrestricted, failClosed, parseMarker, validTrashName,
-  applyMarker, policyAt, policyForDir, policyForPath, trashDirOf, inside, isTrashAt, inTrash,
+  applyMarker, policyAt, policyForDir, policyForPath, trashDirOf, inside, isTrashAt, inTrash, policyOutsideTrash,
   stampNow, stampName, stampOf, describePolicy, findMarkerDirs,
   setEditorMode, policyEditor,
 };

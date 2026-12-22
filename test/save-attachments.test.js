@@ -140,6 +140,7 @@ const SCHEMA = {
     },
     directory: { type: 'string', description: 'Folder in the vault; created when missing' },
     names: { type: 'array', items: { type: 'string' }, description: 'File names in the order of files; "" keeps the original name' },
+    unpack: { type: 'boolean', default: false, description: 'Unpack ZIP files into folders' },
   },
   required: ['files', 'directory'],
   additionalProperties: false,
@@ -455,12 +456,12 @@ test('the log lines never hold the URL, the signature, a name, a vault path, fil
   }
 });
 
-test('the copy fails: no partial target is left; EEXIST during the copy goes back to the check', async () => {
+test('a failed copy leaves a concurrent file alone and EEXIST goes back to the check', async () => {
   const dir = J('free', 'copyfail');
   const copy = fs.promises.copyFile;
   const a = PNG();
   fs.promises.copyFile = async (src, dst) => {
-    fs.writeFileSync(dst, 'partial');
+    fs.writeFileSync(dst, 'another writer', { flag: 'wx' });
     throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
   };
   let r;
@@ -468,18 +469,18 @@ test('the copy fails: no partial target is left; EEXIST during the copy goes bac
   finally { fs.promises.copyFile = copy; }
   assert.equal(r.isError, true);
   assert.equal(r.text, 'Not saved: p.png - could not write the file (EIO)');
-  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.equal(fs.readFileSync(path.join(dir, 'p.png'), 'utf8'), 'another writer');
 
   // Another process saves the same bytes between the check and the copy.
   fs.promises.copyFile = async (src, dst) => {
     fs.writeFileSync(dst, a);
     throw Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
   };
-  try { r = await call({ directory: dir, files: [serve(a, { file_name: 'p.png' })] }); }
+  try { r = await call({ directory: dir, files: [serve(a, { file_name: 'same.png' })] }); }
   finally { fs.promises.copyFile = copy; }
   assert.equal(r.isError, false, r.text);
-  assert.equal(r.text, `Already saved: ${path.join(dir, 'p.png')} · rev ${rev(a)}`);
-  assert.ok(fs.readFileSync(path.join(dir, 'p.png')).equals(a));
+  assert.equal(r.text, `Already saved: ${path.join(dir, 'same.png')} · rev ${rev(a)}`);
+  assert.ok(fs.readFileSync(path.join(dir, 'same.png')).equals(a));
 });
 
 test('the deadline: the file in progress and the remaining ones fail with "timed out"', async () => {

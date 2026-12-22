@@ -144,7 +144,7 @@ test('over HTTP the tool is last with its title, hints, schema and description; 
     assert.equal(t.title, 'Create an upload link');
     assert.deepEqual(t.annotations, { title: 'Create an upload link', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     assert.deepEqual(t.inputSchema, UPLOAD_SCHEMA);
-    assert.equal(t.description, 'Create a link to an upload page for one folder of the vault: 15 minutes, up to 20 files. Use it when the user asks for an upload page, wants to add files from a phone or computer, or needs original photos that the chat would compress; give the user the link. If you hold the file yourself and can send HTTP requests, send it to the link with curl instead. Call it only when the user has asked to save or add files, or has agreed. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten.');
+    assert.equal(t.description, 'Create a link to an upload page for one folder of the vault: 15 minutes, up to 20 files. The page can unpack ZIP files. Use it when the user asks for an upload page, wants to add files from a phone or computer, or needs original photos that the chat would compress; give the user the link. If you hold the file yourself and can send HTTP requests, send it to the link with curl instead. Call it only when the user has asked to save or add files, or has agreed. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten.');
   }
 
   // The dispatcher without an HTTP request, as stdio calls it.
@@ -166,13 +166,14 @@ test('the answer: folder, time in UTC, link, curl line, the line on coming back;
   const t0 = Date.now();
   const a = await makeLink(dir);
   assert.equal(a.isError, false, a.text);
-  const m = /^Upload link for (.+), valid until (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC, up to 20 files:\n(.+)\nTo send a file from a shell: curl -T FILE '(.+)\/'\nThe chat does not see the upload: tell the user to come back and say when it is done, then check the folder with list_directory_with_sizes\.$/.exec(a.text);
+  const m = /^Upload link for (.+), valid until (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC, up to 20 files:\n(.+)\nTo send a file from a shell: curl -T FILE '(.+)\/'\nTo unpack an archive, select Unpack ZIP files on the page or run: curl -T photos\.zip '(.+)\/photos\.zip\?unpack=1'\nThe chat does not see the upload: tell the user to come back and say when it is done, then check the folder with list_directory_with_sizes\.$/.exec(a.text);
   assert.ok(m, a.text);
   assert.equal(m[1], dir);
   const until = Date.parse(m[2].replace(' ', 'T') + 'Z');
   assert.ok(Math.abs(until - (t0 + 15 * 60 * 1000)) < 5000, m[2]);
   assert.equal(m[3], `http://127.0.0.1:${PORT}/upload/${a.id}`);
   assert.equal(m[4], m[3]);
+  assert.equal(m[5], m[3]);
   assert.ok(!fs.existsSync(J('free', 'answer')), 'nothing is created');
   const b = await makeLink(dir);
   assert.notEqual(a.id, b.id);

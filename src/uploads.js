@@ -11,12 +11,13 @@
  * Routes (the path after /upload; http.js strips any prefix):
  *   GET, HEAD /<id> and /<id>/   the upload page; opening it uses nothing up
  *   PUT /<id>/<name>             the raw bytes of one file; the name is
- *                                percent-encoded UTF-8, one segment
+ *                                percent-encoded UTF-8, one segment;
+ *                                ?unpack=1 opts in to unpacking a ZIP
  * A wrong or expired id is not handled here (http.js answers a bare 404);
  * another method on a live link is 405 with Allow.
  *
  * A PUT body is streamed into the incoming directory with its SHA-256, then
- * saved by server.storeFile, the code save_attachments uses. One log line per
+ * saved or unpacked by the same store as save_attachments. One log line per
  * upload, never the link, a file name or a vault path.
  */
 
@@ -253,7 +254,22 @@ function createUploads({ dir, maxBytes, publicUrl = null, oauthUrl = null, lifeM
         req.resume();
         return refuseUnread(req, res, status, error);
       }
-      const r = await S().storeFile(link.folder, n.name, d);
+      const server = S();
+      const query = req.url.indexOf('?');
+      const unpack = query !== -1 && new URLSearchParams(req.url.slice(query + 1)).get('unpack') === '1';
+      const zip = server.archiveUpload(n.name, d.head, unpack);
+      if (zip.archive) {
+        const r = await server.storeArchive(link.folder, n.name, d);
+        if (!r.ok) {
+          line(d.size, 'refused', server.archiveLogReason(r));
+          return send(res, r.status, { ok: false, error: server.archiveErrorText(r), entry: r.entry, reason: r.reason });
+        }
+        link.saved++;
+        const { ok, status, path, files, already, left, size } = r;
+        line(d.size, 'unpacked', server.archiveLogReason(r));
+        return send(res, 200, { ok, status, path, files, already, left, size });
+      }
+      const r = await server.storeFile(link.folder, n.name, d);
       if (r.status === 'refused') {
         line(d.size, 'refused', 'the vault refused the target');
         return send(res, 403, { ok: false, error: relText(r.reason) });
@@ -268,12 +284,15 @@ function createUploads({ dir, maxBytes, publicUrl = null, oauthUrl = null, lifeM
       }
       if (r.status === 'already') {
         line(d.size, 'already saved');
-        return send(res, 200, { ok: true, status: 'already saved', path: r.rel, size: d.size, rev: r.rev });
+        const answer = { ok: true, status: 'already saved', path: r.rel, size: d.size, rev: r.rev };
+        if (zip.note) answer.note = zip.note;
+        return send(res, 200, answer);
       }
       link.saved++;
       line(d.size, 'saved');
       const answer = { ok: true, status: 'saved', path: r.rel, size: d.size, rev: r.rev };
       if (r.name !== n.name) answer.note = `renamed from ${n.name}`;
+      if (zip.note) answer.note = answer.note ? `${answer.note}; ${zip.note}` : zip.note;
       return send(res, 200, answer);
     } finally {
       link.pending--;
@@ -354,6 +373,7 @@ function page(cfg, nonce) {
   #drop.over { border-color: #1976d2; background: rgba(25,118,210,.07); }
   #files { display: none; }
   button { font: inherit; padding: 8px 16px; cursor: pointer; }
+  #unpack-option { display: block; margin-top: 10px; }
   .hint { color: #888; font-size: 12px; margin-top: 10px; }
   .hint.done { color: inherit; }
   ul { list-style: none; padding: 0; margin: 20px 0 0; max-width: 900px; }
@@ -381,6 +401,7 @@ function page(cfg, nonce) {
   <button type="button" id="pick">Choose files</button>
   <input type="file" id="files" multiple>
   <div class="hint" id="limits"></div>
+  <label id="unpack-option"><input type="checkbox" id="unpack"> Unpack ZIP files</label>
 </div>
 <ul id="list"></ul>
 <div class="hint done" id="done" hidden>Done? Go back to the chat and say so.</div>
@@ -432,6 +453,7 @@ function result(item, ok, text) {
 
 function add(files) {
   if (expired) return;
+  const unpack = $("unpack")?.checked === true;
   for (const f of files) {
     const li = document.createElement("li");
     const name = document.createElement("div");
@@ -445,16 +467,17 @@ function add(files) {
     st.textContent = size(f.size) + " - waiting";
     li.append(name, bar, st);
     $("list").append(li);
-    queue.push({ f, bar, st });
+    queue.push({ f, bar, st, unpack });
   }
   next();
   showDone();
 }
 
 // "name (n).ext": the number goes before the last extension.
-function numbered(name, n) {
+function numbered(name, n, unpack) {
   const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(0, dot) + " (" + n + ")" + name.slice(dot) : name + " (" + n + ")";
+  return dot > 0 || (unpack && name.toLowerCase() === ".zip")
+    ? name.slice(0, dot) + " (" + n + ")" + name.slice(dot) : name + " (" + n + ")";
 }
 
 function next() {
@@ -474,8 +497,10 @@ function send(item, n) {
   item.st.textContent = size(item.f.size) + " - sending";
   item.bar.value = 0;
   const x = new XMLHttpRequest();
-  x.open("PUT", base + encodeURIComponent(n === 1 ? item.f.name : numbered(item.f.name, n)));
+  const name = n === 1 ? item.f.name : numbered(item.f.name, n, item.unpack);
+  x.open("PUT", base + encodeURIComponent(name) + (item.unpack ? "?unpack=1" : ""));
   x.upload.onprogress = e => { if (e.lengthComputable && e.total > 0) item.bar.value = e.loaded / e.total; };
+  x.upload.onload = () => { if (item.unpack && name.toLowerCase().endsWith(".zip")) item.st.textContent = "unpacking"; };
   x.onload = () => {
     let j = null;
     try { j = JSON.parse(x.responseText); } catch {}
@@ -483,13 +508,18 @@ function send(item, n) {
     busy = false;
     if (x.status === 404) { result(item, false, "not saved: the link has expired"); expire(); showDone(); return; }
     const saved = j && j.ok && typeof j.path === "string" ? j.path.split("/").pop() : null;
-    if (saved !== null && j.status === "saved") {
+    const note = item.unpack && name.toLowerCase().endsWith(".zip") && j?.note ? " - " + j.note : "";
+    if (saved !== null && j.status === "unpacked") {
       left--;
       stored++;
-      result(item, true, "saved as " + saved);
+      result(item, true, "unpacked " + j.files + " files into " + saved + (j.already ? " (" + j.already + " already there)" : ""));
+    } else if (saved !== null && j.status === "saved") {
+      left--;
+      stored++;
+      result(item, true, "saved as " + saved + note);
     } else if (saved !== null) {
       stored++;
-      result(item, true, n === 1 ? "already there" : "already there as " + saved);
+      result(item, true, (n === 1 ? "already there" : "already there as " + saved) + note);
     } else {
       result(item, false, "not saved: " + (j && j.error ? j.error : "status " + x.status));
     }
