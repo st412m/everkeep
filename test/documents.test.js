@@ -106,6 +106,19 @@ test('HTML and EML read raw with rev; extract:true gives their text', async () =
   assert.ok((await call('read_text_file', { path: J('mail-mixed.eml') })).text.startsWith('From: =?utf-8?B?'));
 });
 
+test('HTML extraction removes the DOCTYPE internal subset', async () => {
+  const file = J('internal-doctype.html');
+  fs.writeFileSync(file, '<!DOCTYPE html [\n<!ENTITY marker "unused">\n]>\n<html><body><p>Visible text.</p></body></html>\n');
+  try {
+    const r = await call('read_text_file', { path: file, extract: true });
+    assert.ok(!r.isError, r.text);
+    assert.doesNotMatch(r.text, /\]>/);
+    assert.match(r.text, /\n1\| Visible text\.$/);
+  } finally {
+    fs.unlinkSync(file);
+  }
+});
+
 test('read_multiple_files: documents extracted, refusals per file, the trash skipped', async () => {
   const r = await call('read_multiple_files', { paths: [J('text.docx'), J('refused-image.png'), J('zone', '.vault-trash', 'old__trash-20260101T000000Z.docx')] });
   assert.ok(r.text.startsWith(`=== ${J('text.docx')} ===\n${J('text.docx')} · Word document (.docx) · lines 1-11 of 11\n1| Fixture`), r.text);
