@@ -276,5 +276,5 @@ function createResolver(rootPath, { windows = process.platform === 'win32' } = {
 
 module.exports = {
   createResolver, isSafePath, pathOf, inside, child, parent, canonical,
-  sameName, samePath, probeCase, caseNote, windowsNameProblem,
+  foldCase, sameName, samePath, probeCase, caseNote, windowsNameProblem,
 };
