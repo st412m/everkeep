@@ -52,13 +52,15 @@ let ATTACHMENTS = null;
 // (createUploads). Offered over HTTP only.
 let UPLOADS = null;
 
+// create_download_link: the HTTP-only store of links to original vault files.
+let DOWNLOADS = null;
+
 // Returns the resolver; its `root` is the branded vault root. policyMode is
 // policy_page.mode: refusals name the policy editor of that mode. docs: the
 // document settings for documents.js (stateDir for the cache, limits).
 // attachments: null, or { dir, maxBytes, hosts } to offer save_attachments.
-// uploads: null, or the link store of uploads.js to offer create_upload_link
-// over HTTP.
-function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback, maxScanBytes, attachments = null, uploads = null } = {}) {
+// uploads and downloads: null, or the link stores for the HTTP-only tools.
+function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback, maxScanBytes, attachments = null, uploads = null, downloads = null } = {}) {
   if (R) throw new Error('the vault is already set for this process');
   if (attachments !== null && !(isPlainObject(attachments) && typeof attachments.dir === 'string' && attachments.dir !== '' &&
       Number.isInteger(attachments.maxBytes) && attachments.maxBytes > 0 &&
@@ -67,7 +69,10 @@ function init(vault, { policyMode = 'off', docs = {}, textCharsetFallback, maxSc
   if (attachments !== null) ATTACHMENTS = { dir: attachments.dir, maxBytes: attachments.maxBytes, hosts: [...attachments.hosts] };
   if (uploads !== null && !(uploads && typeof uploads.create === 'function'))
     throw new TypeError('init: uploads must be null or a link store from uploads.createUploads');
+  if (downloads !== null && !(downloads && typeof downloads.create === 'function'))
+    throw new TypeError('init: downloads must be null or a link store from downloads.createDownloads');
   UPLOADS = uploads;
+  DOWNLOADS = downloads;
   P.setEditorMode(policyMode);
   DOCS.init(docs);
   if (textCharsetFallback) TEXT_CODEC = CS.singleByteCodec(textCharsetFallback);
@@ -1034,6 +1039,20 @@ const UPLOAD_LINK_TOOL = {
   },
 };
 
+const DOWNLOAD_LINK_TOOL = {
+  name: 'create_download_link',
+  ...meta('Create a download link', { readOnly: false, destructive: false, idempotent: false, openWorld: true }),
+  description: 'Create a link to original vault files, valid for 60 minutes. Use only when the user asks for the file itself or a chat tool needs the original. Use read_text_file for text and documents and read_media_file for pictures. Whoever has the link can download the files.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      paths: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string' }, description: 'File or folder paths in the vault' },
+    },
+    required: ['paths'],
+    additionalProperties: false,
+  },
+};
+
 // save_attachments when create_upload_link is offered beside it: the
 // description also asks how to save a picture.
 const PICTURES_NOTE = 'Pictures: ChatGPT compresses most attached photos and PNG files before this tool gets them. Before saving a picture, ask once, in the same question as above if you are asking anyway: save the compressed copy as it is, or open an upload page for the original (create_upload_link). Do not ask when the user has already chosen, or when the file is not a picture.';
@@ -1047,12 +1066,21 @@ function uploadsOffered(request) {
   return UPLOADS !== null && !!request;
 }
 
+function downloadsOffered(request) {
+  return DOWNLOADS !== null && !!request;
+}
+
 // The tools of tools/list, in both protocol forms. request: the HTTP request
 // that carries the call (see callTool), null on stdio.
 function toolList(request = null) {
   const uploads = uploadsOffered(request);
-  if (!ATTACHMENTS) return uploads ? [...TOOLS, UPLOAD_LINK_TOOL] : TOOLS;
-  return uploads ? [...TOOLS, SAVE_ATTACHMENTS_WITH_UPLOADS_TOOL, UPLOAD_LINK_TOOL] : [...TOOLS, SAVE_ATTACHMENTS_TOOL];
+  const downloads = downloadsOffered(request);
+  if (!ATTACHMENTS && !uploads && !downloads) return TOOLS;
+  const tools = [...TOOLS];
+  if (ATTACHMENTS) tools.push(uploads ? SAVE_ATTACHMENTS_WITH_UPLOADS_TOOL : SAVE_ATTACHMENTS_TOOL);
+  if (uploads) tools.push(UPLOAD_LINK_TOOL);
+  if (downloads) tools.push(DOWNLOAD_LINK_TOOL);
+  return tools;
 }
 
 // ---------------------------------------------------------------------------
@@ -1334,14 +1362,26 @@ function createUploadLink(args, request) {
   ].join('\n') }];
 }
 
+async function createDownloadLink(args, request) {
+  try {
+    const paths = coerceArray(args.paths, 'paths');
+    if (paths.length < 1 || paths.length > 100) throw new Error('paths must contain 1 to 100 paths');
+    return [{ type: 'text', text: await DOWNLOADS.create(paths, R, request) }];
+  } catch (e) {
+    const message = e.message.replace(/\s*No link was made\.$/, '').trimEnd();
+    throw new Error(`${message}${/[.!?]$/.test(message) ? '' : '.'} No link was made.`);
+  }
+}
+
 // Returns the content blocks, or { content, isError } for a call that is
 // answered in parts. anyHost reaches save_attachments only. request: the HTTP
 // request that carries the call ({ host, forwardedProto }), null on stdio;
-// create_upload_link exists only with it.
+// the link tools exist only with it.
 async function callTool(name, args, { anyHost = false, request = null } = {}) {
   if (!R) throw new Error('no vault is set (init() was not called)');
   if (name === 'save_attachments' && ATTACHMENTS) return saveAttachments(args, { anyHost, uploads: uploadsOffered(request) });
   if (name === 'create_upload_link' && uploadsOffered(request)) return createUploadLink(args, request);
+  if (name === 'create_download_link' && downloadsOffered(request)) return createDownloadLink(args, request);
   // One memo per tool call: within a call the same marker is read once.
   const memo = new Map();
 

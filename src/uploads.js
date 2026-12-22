@@ -51,6 +51,10 @@ function keyOf(id) {
   return crypto.createHash('sha256').update(id).digest('hex');
 }
 
+function newId() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
 function isLocalName(hostname) {
   const bare = hostname.replace(/^\[|\]$/g, '');
   return hostname === 'localhost' || net.isIP(bare) !== 0 || !hostname.includes('.') ||
@@ -192,7 +196,7 @@ function createUploads({ dir, maxBytes, publicUrl = null, oauthUrl = null, lifeM
     const now = Date.now();
     prune(now);
     while (links.size >= MAX_LINKS) links.delete(links.keys().next().value);
-    const id = crypto.randomBytes(32).toString('hex');
+    const id = newId();
     links.set(keyOf(id), { folder, rel, created: now, expires: now + lifeMs, saved: 0, pending: 0 });
     return { url: `${base}/upload/${id}`, expires: now + lifeMs, maxFiles };
   }
@@ -509,4 +513,4 @@ tick();
 </body></html>`;
 }
 
-module.exports = { LIFE_MS, MAX_FILES, MAX_LINKS, createUploads, baseAddress, fileName };
+module.exports = { LIFE_MS, MAX_FILES, MAX_LINKS, ID, COMMON_HEADERS, createUploads, baseAddress, fileName, keyOf, newId, escapeHtml };

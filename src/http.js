@@ -31,6 +31,8 @@
  * check and needs no token; it also loses an OAuth prefix and the path of
  * upload_public_url. The Host and Origin checks of a localhost bind apply to
  * it. With upload_links off it is a bare 404 like any wrong path.
+ * With download_links on, /download/... also precedes the token check and
+ * serves the files and download page. It uses the same local bind checks.
  */
 
 const crypto = require('crypto');
@@ -92,13 +94,12 @@ function stripPrefix(pathname, prefix) {
   return rest === MCP_SUFFIX || rest.startsWith('/.well-known/') || rest.startsWith('/oauth/') ? rest : pathname;
 }
 
-// The path after /upload of an upload route, still percent-encoded, or null.
-// /<prefix>/upload/... loses any of `prefixes` (empty ones are skipped).
-function uploadRest(url, prefixes) {
+// The path after a link route, still percent-encoded, or null.
+function linkRest(url, prefixes, route) {
   let pathname;
   try { pathname = new URL(url || '/', 'http://localhost').pathname; } catch { return null; }
-  for (const prefix of ['', ...prefixes.filter(Boolean)]) {
-    if (pathname.startsWith(prefix + '/upload/')) return pathname.slice(prefix.length + '/upload'.length);
+  for (const prefix of prefixes) {
+    if (pathname.startsWith(prefix + route + '/')) return pathname.slice(prefix.length + route.length);
   }
   return null;
 }
@@ -185,9 +186,9 @@ function originRefusal(header, allowed = []) {
 // ---------------------------------------------------------------------------
 
 // A token in a path (this one or any other) is masked before it is logged, and
-// so is everything after /upload/: the link and the file name.
+// so is everything after /upload/ or /download/: the link and the file name.
 function maskPath(url) {
-  return url.replace(/\/private_[^/?]+/g, '/private_***').replace(/\/upload\/.*$/, '/upload/***').slice(0, 120);
+  return url.replace(/\/private_[^/?]+/g, '/private_***').replace(/\/(upload|download)\/.*$/, '/$1/***').slice(0, 120);
 }
 
 function clientIp(req) {
@@ -318,7 +319,7 @@ function internalError(req, res, e, logAnswer) {
 
 // /mcp, past the auth front.
 async function transport(req, res, { maxBodyBytes, onTooLarge, logAnswer }) {
-  // For create_upload_link, this request only.
+  // For the link tools, this request only.
   const request = { host: req.headers.host, forwardedProto: req.headers['x-forwarded-proto'] };
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, DELETE');
@@ -423,10 +424,10 @@ function forbidden(res, message) {
  * maxBodyBytes caps the request body (413 beyond it). policyPage (from
  * createTokenPage) serves /private_<token>/policies; without it that path is 404.
  * oauth (from oauth.js createOAuth) turns OAuth on; null leaves it off.
- * uploads (from uploads.js createUploads) serves /upload/...; null leaves it a
- * bare 404.
+ * uploads and downloads serve /upload/... and /download/... respectively;
+ * null leaves the corresponding route a bare 404.
  */
-function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes = B.bodyLimit(20 * B.MiB), log = m => process.stderr.write(m + '\n'), policyPage = null, oauth = null, uploads = null }) {
+function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes = B.bodyLimit(20 * B.MiB), log = m => process.stderr.write(m + '\n'), policyPage = null, oauth = null, uploads = null, downloads = null }) {
   if (!legacyToken) validateToken(token);
   const localGuards = isLocalBind(host);
   const allowed = allowedHostnames(allowedHosts);
@@ -450,17 +451,28 @@ function createHttpHandler({ token, host = DEFAULT_HOST, allowedHosts = [], logR
 
     const local = () => {
       const h = hostRefusal(req.headers.host, allowed);
-      if (h) { note = '(Host not local)'; logAnswer(req, 403, 'Host not local'); forbidden(res, h); return false; }
+      if (h) { if (!note) note = '(Host not local)'; logAnswer(req, 403, 'Host not local'); forbidden(res, h); return false; }
       const o = originRefusal(req.headers.origin, allowed);
-      if (o) { note = '(Origin not local)'; logAnswer(req, 403, 'Origin not local'); forbidden(res, o); return false; }
+      if (o) { if (!note) note = '(Origin not local)'; logAnswer(req, 403, 'Origin not local'); forbidden(res, o); return false; }
       return true;
     };
 
-    const rest = uploads ? uploadRest(req.url, [oauth && oauth.info.prefix, uploads.prefix]) : null;
-    if (rest !== null) {
+    const oauthPrefix = oauth ? oauth.info.prefix : '';
+    const rest = uploads ? linkRest(req.url, ['', oauthPrefix, uploads.prefix], '/upload') : null;
+    const downloadRest = downloads
+      ? linkRest(req.url, [oauthPrefix, downloads.prefix, ''].sort((a, b) => b.length - a.length), '/download') : null;
+    if (rest !== null && (downloadRest === null || rest.length <= downloadRest.length)) {
       if (localGuards && !local()) return;
       note = '(upload)';
       if (!uploads.handle(req, res, rest, log)) { note = '(not found)'; bare(res, 404); }
+      return;
+    }
+
+    if (downloadRest !== null) {
+      note = '(download)';
+      for (const [name, value] of Object.entries(require('./uploads').COMMON_HEADERS)) res.setHeader(name, value);
+      if (localGuards && !local()) return;
+      downloads.handle(req, res, downloadRest, log);
       return;
     }
 
@@ -517,8 +529,8 @@ function bindNote(localGuards) {
 // requestTimeout of 300 s.
 const UPLOAD_REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
 
-function startHttp({ port, host = DEFAULT_HOST, token, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes, log, policyPage = null, oauth = null, uploads = null }) {
-  const listener = createHttpHandler({ token, host, allowedHosts, logRequests, legacyToken, maxBodyBytes, log, policyPage, oauth, uploads });
+function startHttp({ port, host = DEFAULT_HOST, token, allowedHosts = [], logRequests = false, legacyToken = false, maxBodyBytes, log, policyPage = null, oauth = null, uploads = null, downloads = null }) {
+  const listener = createHttpHandler({ token, host, allowedHosts, logRequests, legacyToken, maxBodyBytes, log, policyPage, oauth, uploads, downloads });
   const server = uploads ? http.createServer({ requestTimeout: UPLOAD_REQUEST_TIMEOUT_MS }, listener) : http.createServer(listener);
   return new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -532,6 +544,6 @@ function startHttp({ port, host = DEFAULT_HOST, token, allowedHosts = [], logReq
 module.exports = {
   DEFAULT_HOST, MIN_TOKEN_LENGTH, TokenError,
   isLocalBind, validateToken, sameSecret, authorize, allowedHostnames, hostRefusal, originRefusal,
-  maskPath, uploadRest, protocolHeaderError, modernHeaderError, isModernHttpRequest, decodeHeaderValue, acceptsMcp,
+  maskPath, protocolHeaderError, modernHeaderError, isModernHttpRequest, decodeHeaderValue, acceptsMcp,
   createHttpHandler, startHttp, bindNote,
 };

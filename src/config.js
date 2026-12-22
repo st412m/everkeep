@@ -32,13 +32,14 @@ const DEFAULTS = {
   attachment_hosts: [],
   max_attachment_bytes: 100 * MB,
   upload_links: false,
+  download_links: false,
 };
 
 const PAGE_DEFAULTS = { port: 3101, users: [] };
 
 const KEYS = new Set(['$comment', 'vault', 'port', 'host', 'log_requests', 'max_doc_bytes', 'max_text_bytes',
   'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'text_charset_fallback', 'policy_page', 'allowed_hosts', 'state_dir', 'oauth',
-  'save_attachments', 'attachment_hosts', 'max_attachment_bytes', 'upload_links', 'upload_public_url']);
+  'save_attachments', 'attachment_hosts', 'max_attachment_bytes', 'upload_links', 'download_links', 'upload_public_url']);
 
 class ConfigError extends Error {
   constructor(message) {
@@ -136,7 +137,7 @@ function parseConfig(raw, file) {
   }
   if (raw.port !== undefined && !isPort(raw.port)) problems.push('"port" must be an integer 0-65535');
   if (raw.host !== undefined && (typeof raw.host !== 'string' || !raw.host)) problems.push('"host" must be a non-empty string');
-  for (const k of ['log_requests', 'save_attachments', 'upload_links']) {
+  for (const k of ['log_requests', 'save_attachments', 'upload_links', 'download_links']) {
     if (raw[k] !== undefined && typeof raw[k] !== 'boolean') problems.push(`"${k}" must be true or false`);
   }
   for (const k of ['max_doc_bytes', 'max_text_bytes', 'max_scan_bytes', 'extract_timeout_s', 'cache_max_mb', 'max_attachment_bytes']) {
@@ -283,6 +284,12 @@ function loadConfig({ env = process.env, cwd = process.cwd(), homedir = os.homed
   pick('upload_links',
     [envUpload !== undefined ? envUpload === 'true' : undefined, 'env EVERKEEP_UPLOAD_LINKS'],
     [file.upload_links, fileSrc], [DEFAULTS.upload_links, 'default']);
+  const envDownload = envValue(env, 'EVERKEEP_DOWNLOAD_LINKS');
+  if (envDownload !== undefined && envDownload !== 'true' && envDownload !== 'false')
+    throw new ConfigError('env EVERKEEP_DOWNLOAD_LINKS must be true or false');
+  pick('download_links',
+    [envDownload !== undefined ? envDownload === 'true' : undefined, 'env EVERKEEP_DOWNLOAD_LINKS'],
+    [file.download_links, fileSrc], [DEFAULTS.download_links, 'default']);
   if (file.upload_public_url !== undefined) {
     settings.upload_public_url = file.upload_public_url;
     sources.upload_public_url = fileSrc;
