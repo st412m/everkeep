@@ -26,7 +26,6 @@ const TOKEN = crypto.randomBytes(32).toString('hex');
 const META = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };
 const DOWNLOADS = D.createDownloads();
 const resolver = S.init(V, { downloads: DOWNLOADS });
-const LOG = [];
 const LIST = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
 const URL_RE = /https?:\/\/[^\s]+\/download\/[a-f0-9]{64}(?:\/[^\s]+)?/g;
 const sha = body => crypto.createHash('sha256').update(body).digest('hex');
@@ -50,7 +49,7 @@ const medium = put(['photos', 'size-kb.bin'], Buffer.alloc(1536));
 const large = put(['photos', 'size-mb.bin'], Buffer.alloc(1024 * 1024));
 
 async function listen(options = {}) {
-  return H.startHttp({ port: 0, token: TOKEN, host: '127.0.0.1', downloads: DOWNLOADS, log: m => LOG.push(m), ...options });
+  return H.startHttp({ port: 0, token: TOKEN, host: '127.0.0.1', downloads: DOWNLOADS, log() {}, ...options });
 }
 
 async function close(s) {
@@ -59,10 +58,24 @@ async function close(s) {
 }
 
 test.before(async () => {
-  ({ server } = await listen({ logRequests: true }));
+  ({ server } = await listen());
   port = server.address().port;
 });
 test.after(() => close(server));
+
+const isTransferLine = line => line.startsWith('everkeep: download:');
+const isDownloadRequest = line => line.startsWith('[req] ') && line.endsWith('(download)');
+
+async function listenWithLogs(t, logRequests = false) {
+  const lines = [];
+  const { promise: logged, resolve } = Promise.withResolvers();
+  const { server: local } = await listen({ logRequests, log: line => {
+    lines.push(line);
+    if (lines.some(isTransferLine) && (!logRequests || lines.some(isDownloadRequest))) resolve();
+  } });
+  t.after(() => close(local));
+  return { at: local.address().port, lines, logged };
+}
 
 function request(method, p, { at = port, headers, body, firstChunk } = {}) {
   return new Promise((resolve, reject) => {
@@ -400,9 +413,10 @@ test('stale size, restored mtime with changed ctime, missing files and new trash
 test('changed or disconnected mid-transfer closes its file for both direct and ZIP downloads', async t => {
   for (const zip of [false, true]) {
     for (const change of [false, true]) {
-      await t.test(`${zip ? 'ZIP' : 'file'} ${change ? 'changes' : 'disconnects'}`, async t => {
+      await t.test(`${zip ? 'ZIP' : 'file'} ${change ? 'changes' : 'disconnects'}`, { timeout: 30000 }, async t => {
+        const { at, lines, logged } = await listenWithLogs(t);
         const source = put(['stream', `${zip}-${change}.bin`], Buffer.alloc(24 * 1024 * 1024, 79));
-        const link = await make([source]);
+        const link = await make([source], { at });
         const originalOpen = fsp.open;
         const open = new Set();
         t.mock.method(fsp, 'open', async (...args) => {
@@ -416,8 +430,8 @@ test('changed or disconnected mid-transfer closes its file for both direct and Z
           };
           return handle;
         });
-        const offset = LOG.length;
         const transfer = await request('GET', zip ? link.base + '/all.zip' : link.direct, {
+          at,
           firstChunk: response => {
             if (change) fs.appendFileSync(source, 'changed mid-stream');
             else response.destroy();
@@ -426,7 +440,7 @@ test('changed or disconnected mid-transfer closes its file for both direct and Z
         assert.equal(transfer.status, 200);
         assert.equal(transfer.complete, false);
         assert.ok(transfer.body.length < Number(transfer.headers['content-length']));
-        for (let i = 0; i < 100 && (open.size || !LOG.slice(offset).some(l => l.includes('broken off'))); i++) await delay(10);
+        await logged;
         assert.equal(open.size, 0, 'all source handles closed');
         if (process.platform === 'linux') {
           for (const fd of fs.readdirSync('/proc/self/fd')) {
@@ -435,10 +449,11 @@ test('changed or disconnected mid-transfer closes its file for both direct and Z
             assert.notEqual(target, source);
           }
         }
-        assert.equal(LOG.slice(offset).filter(l => /^everkeep: download: .* broken off$/.test(l)).length, 1);
-        assert.ok(!LOG.slice(offset).some(l => /^everkeep: download: .* sent$/.test(l)));
-        const live = await make([file]);
-        assert.equal((await request('GET', live.direct)).status, 200);
+        const messages = lines.filter(isTransferLine);
+        assert.equal(messages.length, 1);
+        assert.match(messages[0], /^everkeep: download: \d+ bytes, broken off$/);
+        const live = await make([file], { at });
+        assert.equal((await request('GET', live.direct, { at })).status, 200);
       });
     }
   }
@@ -499,36 +514,47 @@ test('pre-epoch mtime is clamped only in the ZIP', async t => {
   assert.equal((await getZip(link.base)).files.get('epoch.txt').mtime.toISOString(), '1970-01-01T00:00:00.000Z');
 });
 
-test('a transfer already in progress finishes after its link expires', async () => {
+test('a transfer already in progress finishes after its link expires', { timeout: 30000 }, async t => {
   const contents = Buffer.alloc(8 * 1024 * 1024, 97);
   const source = put(['expires-during-get.bin'], contents);
-  const store = D.createDownloads({ lifeMs: 200 });
+  const lifeMs = 60_000;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const store = D.createDownloads({ lifeMs });
   const { server: other } = await listen({ downloads: store });
   const at = other.address().port;
   try {
     const link = await makeWith(store, [source]);
-    const result = await request('GET', link.direct, { at, firstChunk: res => {
+    const { promise: paused, resolve } = Promise.withResolvers();
+    const transfer = request('GET', link.direct, { at, firstChunk: res => {
       res.pause();
-      setTimeout(() => res.resume(), 250);
+      resolve(res);
     } });
+    const response = await Promise.race([paused, transfer.then(r => assert.fail(`GET ended before it could pause: HTTP ${r.status}`))]);
+    try {
+      assert.equal(response.statusCode, 200);
+      now += lifeMs;
+      assert.equal((await request('HEAD', link.direct, { at })).status, 404);
+    } finally { response.resume(); }
+    const result = await transfer;
     assert.equal(result.complete, true);
     assert.equal(sha(result.body), sha(contents));
     assert.equal((await request('GET', link.direct, { at })).status, 404);
   } finally { await close(other); }
 });
 
-test('a ZIP shorter than its advertised length is logged as broken off', async t => {
+test('a ZIP shorter than its advertised length is logged as broken off', { timeout: 30000 }, async t => {
+  const { at, lines, logged } = await listenWithLogs(t);
   const end = ZipFile.prototype.end;
   t.mock.method(ZipFile.prototype, 'end', function (options, size) {
     return end.call(this, options, length => size(length + 76));
   });
-  const link = await make([file]);
-  const offset = LOG.length;
-  const r = await request('GET', link.base + '/all.zip');
+  const link = await make([file], { at });
+  const r = await request('GET', link.base + '/all.zip', { at });
   assert.equal(r.status, 200);
   assert.equal(r.complete, false);
-  for (let i = 0; i < 100 && !LOG.slice(offset).some(l => l.includes('broken off')); i++) await delay(10);
-  const messages = LOG.slice(offset).filter(l => l.startsWith('everkeep: download:'));
+  await logged;
+  const messages = lines.filter(isTransferLine);
   assert.deepEqual(messages, [`everkeep: download: ${r.body.length} bytes, broken off`]);
 });
 
@@ -607,14 +633,13 @@ test('a configured prefix can begin with a link route name', async () => {
   }
 });
 
-test('download log contains bytes and outcome but no link, file name or vault path', async () => {
-  const offset = LOG.length;
-  const link = await make([file]);
-  const r = await request('GET', link.direct + '?utm_source=chatgpt.com');
-  for (let i = 0; i < 100 && !LOG.slice(offset).some(l => l.startsWith('everkeep: download:')); i++) await delay(10);
-  const lines = LOG.slice(offset);
-  assert.equal(lines.filter(l => l === `everkeep: download: ${r.body.length} bytes, sent`).length, 1);
-  assert.ok(lines.some(l => l.includes('/download/***') && l.endsWith('(download)')));
+test('download log contains bytes and outcome but no link, file name or vault path', { timeout: 30000 }, async t => {
+  const { at, lines, logged } = await listenWithLogs(t, true);
+  const link = await make([file], { at });
+  const r = await request('GET', link.direct + '?utm_source=chatgpt.com', { at });
+  await logged;
+  assert.deepEqual(lines.filter(isTransferLine), [`everkeep: download: ${r.body.length} bytes, sent`]);
+  assert.ok(lines.some(l => isDownloadRequest(l) && l.includes('/download/***')));
   const log = lines.join('\n');
   assert.ok(!log.includes(link.base));
   assert.ok(!log.includes(path.basename(file)) && !log.includes(path.basename(link.direct)) && !log.includes(V));
