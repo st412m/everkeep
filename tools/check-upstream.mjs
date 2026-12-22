@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -11,8 +12,12 @@ const NODE_INDEX = 'https://nodejs.org/dist/index.json';
 const DOCKER_TAGS = 'https://hub.docker.com/v2/repositories/library/node/tags/';
 const NPM_REGISTRY = 'https://registry.npmjs.org/';
 const MCP_RELEASES = 'https://api.github.com/repos/modelcontextprotocol/modelcontextprotocol/releases?per_page=100';
-const AUDIT = 'npm audit';
+const LOCK_AUDIT = 'npm audit (package-lock.json)';
+const FRESH_AUDIT = 'npm audit (fresh install)';
+const FRESH_RESOLVE = 'npm install (fresh install)';
+const LOCK_COMPARE = 'package-lock.json comparison';
 const AUDIT_ARGS = ['audit', '--omit=dev', '--omit=optional', '--json'];
+const RESOLVE_ARGS = ['install', '--package-lock-only', '--ignore-scripts', '--omit=optional', '--no-audit', '--json'];
 const REQUEST_TIMEOUT_MS = 20_000;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const REVISION = /^\d{4}-\d{2}-\d{2}$/;
@@ -112,22 +117,56 @@ async function checkNode(dockerfile, fetchImpl) {
   }
 }
 
-export async function runNpmAudit(cwd) {
+async function runNpm(args, cwd) {
   const env = {
     ...process.env,
     npm_config_fetch_timeout: String(REQUEST_TIMEOUT_MS),
     npm_config_fetch_retries: '1',
   };
-  delete env.GITHUB_TOKEN;
+  for (const name of Object.keys(env)) {
+    if (name.toUpperCase() === 'GITHUB_TOKEN') delete env[name];
+  }
   const options = { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024 };
   const windows = process.platform === 'win32';
-  const command = windows ? `npm.cmd ${AUDIT_ARGS.join(' ')}` : 'npm';
+  const command = windows ? `npm.cmd ${args.join(' ')}` : 'npm';
   try {
-    const { stdout } = await execFileAsync(command, windows ? [] : AUDIT_ARGS, { ...options, shell: windows });
-    return { stdout, status: 0 };
+    const { stdout, stderr } = await execFileAsync(command, windows ? [] : args, { ...options, shell: windows });
+    return { stdout, stderr, status: 0 };
   } catch (e) {
     if (!Number.isInteger(e.code)) throw e;
-    return { stdout: e.stdout, status: e.code };
+    return { stdout: e.stdout, stderr: e.stderr, status: e.code };
+  }
+}
+
+export function runNpmAudit(cwd) {
+  return runNpm(AUDIT_ARGS, cwd);
+}
+
+function runNpmResolve(cwd) {
+  return runNpm(RESOLVE_ARGS, cwd);
+}
+
+function npmReportReason(report) {
+  return [report?.message, report?.error?.summary, report?.error?.detail, report?.error?.code]
+    .find(value => typeof value === 'string' && value.trim());
+}
+
+function npmFailure(source, reason) {
+  const message = (reason ?? '')
+    .replace(/([a-z][a-z\d+.-]*:\/\/)[^\s/?#]*@/gi, '$1[redacted]@')
+    .replace(/\s+/g, ' ')
+    .replace(/[^\x20-\x7e]/g, '?')
+    .trim();
+  const limit = 200 - `error: ${source}: `.length;
+  return unexpected(source, message.slice(0, limit) || 'reported an error');
+}
+
+async function invokeNpm(runner, cwd, source) {
+  try {
+    return await runner(cwd);
+  } catch (e) {
+    const code = typeof e?.code === 'string' ? ` (${e.code})` : '';
+    throw npmFailure(source, `could not run npm${code}`);
   }
 }
 
@@ -158,21 +197,21 @@ function advisories(report, name) {
   return { urls: [...urls], problems: [...problems] };
 }
 
-async function checkAudit(auditRunner, root) {
-  const { stdout } = await auditRunner(root);
+async function checkAudit(auditRunner, root, source) {
+  const { stdout } = await invokeNpm(auditRunner, root, source);
   let report;
   try {
     report = JSON.parse(stdout);
   } catch {
-    throw unexpected(AUDIT, 'invalid JSON');
+    throw unexpected(source, 'invalid JSON');
   }
-  if (isObject(report) && Object.hasOwn(report, 'error')) throw unexpected(AUDIT, 'reported an error');
-  if (!isObject(report?.vulnerabilities)) throw unexpected(AUDIT, 'missing vulnerabilities object');
+  if (isObject(report) && Object.hasOwn(report, 'error')) throw npmFailure(source, npmReportReason(report));
+  if (!isObject(report?.vulnerabilities)) throw unexpected(source, 'missing vulnerabilities object');
 
   const findings = [];
   const entries = Object.entries(report.vulnerabilities);
   if (report.auditReportVersion !== 2 || report.metadata?.vulnerabilities?.total !== entries.length) {
-    findings.push(error(`${AUDIT}: invalid report version or vulnerability total`));
+    findings.push(error(`${source}: invalid report version or vulnerability total`));
   }
   for (const [name, vulnerability] of entries) {
     const severity = vulnerability?.severity;
@@ -181,7 +220,87 @@ async function checkAudit(auditRunner, root) {
     if (label !== severity) problems.push('invalid severity');
     if (!urls.length) problems.push('no advisory URL');
     const details = [...urls, ...problems.map(problem => `invalid report: ${problem}`)];
-    findings.push(error(`${AUDIT}: ${name} (${label}) - ${details.join(', ')}`));
+    findings.push(error(`${source}: ${name} (${label}) - ${details.join(', ')}`));
+  }
+  return findings;
+}
+
+async function lockVersions(dir, source) {
+  let text;
+  try {
+    text = await fs.promises.readFile(path.join(dir, 'package-lock.json'), 'utf8');
+  } catch (e) {
+    const reason = e.code === 'ENOENT' ? 'missing package-lock.json' : `could not read package-lock.json (${e.code})`;
+    throw unexpected(source, reason);
+  }
+  let lock;
+  try {
+    lock = JSON.parse(text);
+  } catch {
+    throw unexpected(source, 'package-lock.json is not JSON');
+  }
+  if (!isObject(lock?.packages) || !isObject(lock.packages[''])) {
+    throw unexpected(source, 'package-lock.json has no package tree');
+  }
+
+  const versions = new Map();
+  for (const [location, entry] of Object.entries(lock.packages)) {
+    if (!location || entry?.optional === true) continue;
+    const name = entry?.name ?? /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(location)?.[1];
+    if (typeof name !== 'string' || !name || typeof entry?.version !== 'string' || !entry.version) {
+      throw unexpected(source, `package-lock.json has an invalid entry for ${location}`);
+    }
+    if (!versions.has(name)) versions.set(name, new Set());
+    versions.get(name).add(entry.version);
+  }
+  return versions;
+}
+
+async function checkLockDifference(root, fresh) {
+  const current = await lockVersions(root, LOCK_COMPARE);
+  const names = [...new Set([...current.keys(), ...fresh.keys()])].sort();
+  const changes = [];
+  for (const name of names) {
+    const before = current.has(name) ? [...current.get(name)].sort().join(' + ') : '(absent)';
+    const after = fresh.has(name) ? [...fresh.get(name)].sort().join(' + ') : '(absent)';
+    if (before !== after) changes.push(`${name} ${before} -> ${after}`);
+  }
+  return changes.length ? [warning(`package-lock.json differs from a fresh install: ${changes.join(', ')}`)] : [];
+}
+
+async function resolveFreshLock(dir, resolveRunner) {
+  const { stdout, stderr, status } = await invokeNpm(resolveRunner, dir, FRESH_RESOLVE);
+  let report;
+  try {
+    report = JSON.parse(stdout);
+  } catch {
+    // The lock file determines whether a successful install wrote a usable tree.
+  }
+  if (status !== 0 || (isObject(report) && Object.hasOwn(report, 'error'))) {
+    throw npmFailure(FRESH_RESOLVE, npmReportReason(report) ?? (stderr?.trim() || (status ? `exited with code ${status}` : undefined)));
+  }
+  return lockVersions(dir, FRESH_RESOLVE);
+}
+
+async function checkFreshTree(root, resolveRunner, auditRunner) {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'everkeep-upstream-'));
+  let findings = [];
+  try {
+    findings = await collect(FRESH_RESOLVE, async () => {
+      await fs.promises.copyFile(path.join(root, 'package.json'), path.join(dir, 'package.json'));
+      const fresh = await resolveFreshLock(dir, resolveRunner);
+      const results = await Promise.all([
+        collect(FRESH_AUDIT, () => checkAudit(auditRunner, dir, FRESH_AUDIT)),
+        collect(LOCK_COMPARE, () => checkLockDifference(root, fresh)),
+      ]);
+      return results.flat();
+    });
+  } finally {
+    try {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    } catch {
+      findings.push(error(`${FRESH_RESOLVE}: could not remove temporary directory`));
+    }
   }
   return findings;
 }
@@ -235,6 +354,7 @@ export async function checkUpstream({
   root = ROOT,
   fetch: fetchImpl = globalThis.fetch,
   auditRunner = runNpmAudit,
+  resolveRunner = runNpmResolve,
   githubToken = process.env.GITHUB_TOKEN,
   dockerfile,
   dependencies,
@@ -243,7 +363,8 @@ export async function checkUpstream({
   const read = file => fs.readFileSync(path.join(root, file), 'utf8');
   const findings = await Promise.all([
     collect('Dockerfile', () => checkNode(dockerfile ?? read('Dockerfile'), fetchImpl)),
-    collect(AUDIT, () => checkAudit(auditRunner, root)),
+    collect(LOCK_AUDIT, () => checkAudit(auditRunner, root, LOCK_AUDIT)),
+    collect(FRESH_RESOLVE, () => checkFreshTree(root, resolveRunner, auditRunner)),
     collect('package.json', () => checkDependencies(dependencies ?? JSON.parse(read('package.json')).dependencies, fetchImpl)),
     collect('src/server.js', () => checkMcp(
       supportedVersions ?? createRequire(import.meta.url)(path.join(root, 'src', 'server.js')).MODERN_PROTOCOL_VERSIONS,

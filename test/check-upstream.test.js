@@ -1,6 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { tmpDir, writeJson } = require('./helpers.js');
 
 const NODE = 'https://nodejs.org/dist/index.json';
 const IMAGE = 'https://hub.docker.com/v2/repositories/library/node/tags/22.24.0-alpine3.24';
@@ -8,6 +11,21 @@ const PACKAGE = 'https://registry.npmjs.org/doclines/latest';
 const MCP = 'https://api.github.com/repos/modelcontextprotocol/modelcontextprotocol/releases?per_page=100';
 const ADVISORY = 'https://example.com/advisories/first';
 const SECOND_ADVISORY = 'https://example.com/advisories/second';
+const LOCK_AUDIT = 'npm audit (package-lock.json)';
+const FRESH_AUDIT = 'npm audit (fresh install)';
+const FRESH_RESOLVE = 'npm install (fresh install)';
+const ROOT = tmpDir('everkeep-upstream-test-');
+const PACKAGE_JSON = { name: 'everkeep-test', version: '1.0.0', dependencies: { doclines: '0.1.2' } };
+const LOCK = { lockfileVersion: 3, packages: {
+  '': PACKAGE_JSON,
+  'node_modules/doclines': { version: '0.1.2' },
+  'node_modules/transitive': { version: '1.0.0' },
+  'node_modules/@scope/utility': { version: '2.0.0' },
+  'node_modules/optional': { version: '1.0.0', optional: true },
+} };
+writeJson(path.join(ROOT, 'package.json'), PACKAGE_JSON);
+writeJson(path.join(ROOT, 'package-lock.json'), LOCK);
+
 const load = () => import('../tools/check-upstream.mjs');
 const node = (version, security = false) => ({ version: `v${version}`, security });
 const release = (tag_name, flags = {}) => ({ tag_name, draft: false, prerelease: false, ...flags });
@@ -21,8 +39,20 @@ const audit = (vulnerabilities = {}, status = 0) => ({
   status,
 });
 const status = code => new Response(null, { status: code });
+const resolved = { stdout: '{}', status: 0 };
 
-function setup({ routes = {}, dockerfile = 'FROM node:22.24.0-alpine3.24\n', auditRunner = () => audit(), githubToken = '' } = {}) {
+function setup({
+  routes = {},
+  dockerfile = 'FROM node:22.24.0-alpine3.24\n',
+  auditRunner = () => audit(),
+  freshAuditRunner = () => audit(),
+  freshLock = LOCK,
+  resolveRunner = cwd => {
+    writeJson(path.join(cwd, 'package-lock.json'), freshLock);
+    return resolved;
+  },
+  githubToken = '',
+} = {}) {
   const defaults = {
     [NODE]: [node('22.24.0')],
     [IMAGE]: { name: '22.24.0-alpine3.24' },
@@ -30,11 +60,21 @@ function setup({ routes = {}, dockerfile = 'FROM node:22.24.0-alpine3.24\n', aud
     [MCP]: [release('2026-07-28')],
   };
   const calls = [];
+  const auditDirs = [];
+  const resolveDirs = [];
   const options = {
+    root: ROOT,
     dockerfile,
     dependencies: { doclines: '0.1.2' },
     supportedVersions: ['2026-07-28', '2025-11-25'],
-    auditRunner,
+    auditRunner(cwd) {
+      auditDirs.push(cwd);
+      return cwd === ROOT ? auditRunner(cwd) : freshAuditRunner(cwd);
+    },
+    resolveRunner(cwd) {
+      resolveDirs.push(cwd);
+      return resolveRunner(cwd);
+    },
     githubToken,
     async fetch(url, request) {
       calls.push({ url, ...request });
@@ -43,7 +83,7 @@ function setup({ routes = {}, dockerfile = 'FROM node:22.24.0-alpine3.24\n', aud
       return typeof reply === 'function' ? reply() : Response.json(reply);
     },
   };
-  return { options, calls };
+  return { options, calls, auditDirs, resolveDirs };
 }
 
 test('Node uses the newest release in the image major and asks for its tag only when behind', async t => {
@@ -102,13 +142,13 @@ test('npm audit uses the JSON report and handles execution and format errors', a
   const one = { doclines: vulnerability('low', { url: ADVISORY }) };
   for (const [name, auditRunner, expected] of [
     ['clean', () => audit(), null],
-    ['one finding', () => audit(one), `npm audit: doclines (low) - ${ADVISORY}`],
-    ['exit code 1 with a finding', () => audit(one, 1), `npm audit: doclines (low) - ${ADVISORY}`],
-    ['invalid JSON', () => ({ stdout: 'npm failed', status: 1 }), 'npm audit: invalid JSON'],
-    ['error field', () => ({ stdout: '{"error":{"code":"ENOTFOUND"}}', status: 1 }), 'npm audit: reported an error'],
-    ['missing fields', () => ({ stdout: '{}', status: 0 }), 'npm audit: missing vulnerabilities object'],
-    ['incomplete report', () => ({ stdout: '{"vulnerabilities":{}}', status: 0 }), 'npm audit: invalid report version or vulnerability total'],
-    ['process failure', () => { throw new Error('spawn failed'); }, 'npm audit: check failed'],
+    ['one finding', () => audit(one), `${LOCK_AUDIT}: doclines (low) - ${ADVISORY}`],
+    ['exit code 1 with a finding', () => audit(one, 1), `${LOCK_AUDIT}: doclines (low) - ${ADVISORY}`],
+    ['invalid JSON', () => ({ stdout: 'npm failed', status: 1 }), `${LOCK_AUDIT}: invalid JSON`],
+    ['error field', () => ({ stdout: '{"error":{"code":"ENOTFOUND"}}', status: 1 }), `${LOCK_AUDIT}: ENOTFOUND`],
+    ['missing fields', () => ({ stdout: '{}', status: 0 }), `${LOCK_AUDIT}: missing vulnerabilities object`],
+    ['incomplete report', () => ({ stdout: '{"vulnerabilities":{}}', status: 0 }), `${LOCK_AUDIT}: invalid report version or vulnerability total`],
+    ['process failure', () => { throw Object.assign(new Error('spawn failed'), { code: 'ENOENT' }); }, `${LOCK_AUDIT}: could not run npm (ENOENT)`],
   ]) {
     await t.test(name, async () => {
       const { options } = setup({ auditRunner });
@@ -137,8 +177,8 @@ test('audit follows via references and handles cycles, duplicate URLs and missin
     second: vulnerability('low', 'first'),
   }, 1) });
   assert.deepEqual(await checkUpstream(withoutAdvisory.options), [
-    { level: 'error', message: 'npm audit: first (moderate) - invalid report: no advisory URL' },
-    { level: 'error', message: 'npm audit: second (low) - invalid report: no advisory URL' },
+    { level: 'error', message: `${LOCK_AUDIT}: first (moderate) - invalid report: no advisory URL` },
+    { level: 'error', message: `${LOCK_AUDIT}: second (low) - invalid report: no advisory URL` },
   ]);
 
   const missing = setup({ auditRunner: () => audit({
@@ -146,7 +186,7 @@ test('audit follows via references and handles cycles, duplicate URLs and missin
   }, 1) });
   assert.deepEqual(await checkUpstream(missing.options), [{
     level: 'error',
-    message: `npm audit: first (high) - ${ADVISORY}, invalid report: missing via entry missing`,
+    message: `${LOCK_AUDIT}: first (high) - ${ADVISORY}, invalid report: missing via entry missing`,
   }]);
 });
 
@@ -253,7 +293,7 @@ test('prints all findings and one summary, and only errors make the exit code 1'
   assert.equal(await runUpstream(options, line => output.push(line)), 1);
   assert.deepEqual(output, [
     'error: Dockerfile: Node 22.23.3 is behind 22.24.0 (includes security releases)',
-    `error: npm audit: example (info) - ${ADVISORY}`,
+    `error: ${LOCK_AUDIT}: example (info) - ${ADVISORY}`,
     'warning: npm: doclines 0.1.2 is behind 0.1.3',
     'warning: MCP: server supports 2026-07-28, latest published revision is 2027-01-01',
     'check-upstream: 2 errors, 2 warnings',
@@ -266,4 +306,129 @@ test('prints all findings and one summary, and only errors make the exit code 1'
     'warning: MCP: server supports 2026-07-28, latest published revision is 2027-01-01',
     'check-upstream: 0 errors, 2 warnings',
   ]);
+});
+
+test('audits both dependency trees and labels each finding', async t => {
+  const { runUpstream } = await load();
+  const clean = () => audit();
+  const vulnerable = () => audit({ transitive: vulnerability('high', { url: ADVISORY }) }, 1);
+  for (const [name, auditRunner, freshAuditRunner, trees] of [
+    ['both clean', clean, clean, []],
+    ['lock only', vulnerable, clean, [LOCK_AUDIT]],
+    ['fresh only', clean, vulnerable, [FRESH_AUDIT]],
+    ['both vulnerable', vulnerable, vulnerable, [LOCK_AUDIT, FRESH_AUDIT]],
+  ]) {
+    await t.test(name, async () => {
+      const { options, auditDirs, resolveDirs } = setup({
+        auditRunner,
+        freshAuditRunner,
+        resolveRunner(cwd) {
+          assert.deepEqual(fs.readdirSync(cwd), ['package.json']);
+          assert.deepEqual(fs.readFileSync(path.join(cwd, 'package.json')), fs.readFileSync(path.join(ROOT, 'package.json')));
+          writeJson(path.join(cwd, 'package-lock.json'), LOCK);
+          return resolved;
+        },
+      });
+      const output = [];
+      assert.equal(await runUpstream(options, line => output.push(line)), trees.length ? 1 : 0);
+      assert.deepEqual(output.slice(0, -1), trees.map(tree => `error: ${tree}: transitive (high) - ${ADVISORY}`));
+      assert.equal(resolveDirs.length, 1);
+      assert.deepEqual(auditDirs, [ROOT, resolveDirs[0]]);
+      assert.ok(!fs.existsSync(resolveDirs[0]), 'the fresh tree is removed after auditing');
+    });
+  }
+});
+
+test('lock comparison ignores placement, duplicate versions and optional entries', async t => {
+  const { runUpstream } = await load();
+  const prefix = 'warning: package-lock.json differs from a fresh install: ';
+  for (const [name, edit, differences] of [
+    ['equal', () => {}, ''],
+    ['updated, added and removed packages', packages => {
+      packages['node_modules/transitive'].version = '1.1.0';
+      packages['node_modules/added'] = { version: '3.0.0' };
+      delete packages['node_modules/@scope/utility'];
+    }, '@scope/utility 2.0.0 -> (absent), added (absent) -> 3.0.0, transitive 1.0.0 -> 1.1.0'],
+    ['moved and duplicated packages', packages => {
+      delete packages['node_modules/@scope/utility'];
+      packages['node_modules/doclines/node_modules/@scope/utility'] = { version: '2.0.0' };
+      packages['node_modules/doclines/node_modules/transitive'] = { version: '1.0.0' };
+    }, ''],
+    ['multiple versions of one package', packages => {
+      packages['node_modules/doclines/node_modules/transitive'] = { version: '2.0.0' };
+    }, 'transitive 1.0.0 -> 1.0.0 + 2.0.0'],
+    ['different optional entries', packages => {
+      delete packages['node_modules/optional'];
+      packages['node_modules/other-optional'] = { version: '1.0.0', optional: true };
+    }, ''],
+  ]) {
+    await t.test(name, async () => {
+      const freshLock = structuredClone(LOCK);
+      edit(freshLock.packages);
+      const { options } = setup({ freshLock });
+      const output = [];
+      assert.equal(await runUpstream(options, line => output.push(line)), 0);
+      assert.deepEqual(output, differences ? [prefix + differences, 'check-upstream: 0 errors, 1 warning'] : [
+        'check-upstream: 0 errors, 0 warnings',
+      ]);
+    });
+  }
+});
+
+test('a failed fresh resolution leaves the other checks running and removes its directory', async t => {
+  const { runUpstream } = await load();
+  const summary = 'FetchError: request failed, reason: connect ECONNREFUSED 127.0.0.1:9';
+  for (const [name, resolveRunner, reason] of [
+    ['install fails', () => ({
+      stdout: JSON.stringify({ error: { code: 'ECONNREFUSED', summary, detail: 'unused detail' } }),
+      status: 1,
+    }), summary],
+    ['process cannot start', () => { throw Object.assign(new Error('spawn failed'), { code: 'EINVAL' }); }, 'could not run npm (EINVAL)'],
+    ['missing lock', () => resolved, 'missing package-lock.json'],
+    ['malformed lock', cwd => {
+      fs.writeFileSync(path.join(cwd, 'package-lock.json'), 'broken JSON');
+      return resolved;
+    }, 'package-lock.json is not JSON'],
+  ]) {
+    await t.test(name, async () => {
+      const { options, auditDirs, resolveDirs } = setup({
+        routes: { [PACKAGE]: { version: '0.1.3' } },
+        auditRunner: () => audit({ doclines: vulnerability('low', { url: ADVISORY }) }, 1),
+        resolveRunner,
+      });
+      const output = [];
+      assert.equal(await runUpstream(options, line => output.push(line)), 1);
+      assert.deepEqual(output, [
+        `error: ${LOCK_AUDIT}: doclines (low) - ${ADVISORY}`,
+        `error: ${FRESH_RESOLVE}: ${reason}`,
+        'warning: npm: doclines 0.1.2 is behind 0.1.3',
+        'check-upstream: 2 errors, 1 warning',
+      ]);
+      assert.deepEqual(auditDirs, [ROOT]);
+      assert.equal(resolveDirs.length, 1);
+      assert.ok(!fs.existsSync(resolveDirs[0]), 'the fresh tree is removed after failure');
+    });
+  }
+});
+
+test('npm failure reasons are single-line, bounded and omit URL credentials', async () => {
+  const { runUpstream } = await load();
+  const url = 'http://mock-user:mock-password@127.0.0.1:9/registry';
+  const message = `request to ${url} failed, reason: connect ECONNREFUSED\r\n${'x'.repeat(250)}`;
+  const { options, resolveDirs } = setup({
+    auditRunner: () => ({ stdout: JSON.stringify({ message, error: { summary: '', detail: '' } }), status: 1 }),
+    resolveRunner: () => ({ stdout: JSON.stringify({ error: { summary: message } }), status: 1 }),
+  });
+  const output = [];
+  assert.equal(await runUpstream(options, line => output.push(line)), 1);
+  for (const [index, source] of [LOCK_AUDIT, FRESH_RESOLVE].entries()) {
+    const line = output[index];
+    assert.ok(line.startsWith(`error: ${source}: request to http://[redacted]@127.0.0.1:9/registry`));
+    assert.match(line, /ECONNREFUSED x/);
+    assert.doesNotMatch(line, /[\r\n]|mock-user|mock-password/);
+    assert.equal(line.length, 200);
+  }
+  assert.equal(output.length, 3);
+  assert.equal(resolveDirs.length, 1);
+  assert.ok(!fs.existsSync(resolveDirs[0]));
 });

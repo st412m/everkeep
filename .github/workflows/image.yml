@@ -34,7 +34,7 @@ jobs:
       # and compose.example.yaml.
       - name: Release consistency
         run: node tools/check-release.mjs
-      # Stop for stale Node, vulnerabilities in the npm ci tree, or failed upstream checks.
+      # Stop for stale Node, vulnerabilities in the lock file or fresh install tree, or failed upstream checks.
       - name: Upstream check
         run: node tools/check-upstream.mjs
         env:
