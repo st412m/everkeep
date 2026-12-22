@@ -140,7 +140,7 @@ const SCHEMA = {
     },
     directory: { type: 'string', description: 'Folder in the vault; created when missing' },
     names: { type: 'array', items: { type: 'string' }, description: 'File names in the order of files; "" keeps the original name' },
-    unpack: { type: 'boolean', default: false, description: 'Unpack ZIP files into folders' },
+    unpack: { type: 'boolean', default: false, description: 'true: a ZIP becomes a folder with its files; false: the archive is kept as it is. The user chooses: ask when they have not said which' },
   },
   required: ['files', 'directory'],
   additionalProperties: false,

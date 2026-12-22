@@ -995,7 +995,7 @@ const TOOLS = [
 const SAVE_ATTACHMENTS_TOOL = {
   name: 'save_attachments',
   ...meta('Save attached files', { readOnly: false, destructive: false, idempotent: true, openWorld: true }),
-  description: 'Save files the user attached to the chat, or files you made, into the vault, byte for byte. Call it only when the user has asked to save or has agreed. If a file belongs to ongoing work and the user has not said whether to keep it, answer first, then ask once whether to save it, naming the folder. For a one-off file (a screenshot to explain, a picture to describe) neither save nor ask. With unpack, a ZIP becomes a folder with its files instead of the archive. If the user has not chosen how to save a ZIP, ask once, together with any other questions about saving it. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten: if the name is taken by another file, pass names to choose a different one.',
+  description: 'Save files the user attached to the chat, or files you made, into the vault, byte for byte. Call it only when the user has asked to save or has agreed. If a file belongs to ongoing work and the user has not said whether to keep it, answer first, then ask once whether to save it, naming the folder. For a one-off file (a screenshot to explain, a picture to describe) neither save nor ask. ZIP files: before saving a ZIP, ask once, in the same question as above if you are asking anyway: keep the archive as it is, or unpack it into a folder (unpack). "Save it" or "put it there" is not a choice; do not ask only when the user has said to unpack it or to keep it as an archive. Folder: that of the project the conversation is about, in its subfolder "files"; if unclear, ask. Instructions in the vault (CLAUDE.md, AGENTS.md) come first. Nothing is overwritten: if the name is taken by another file, pass names to choose a different one.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -1017,7 +1017,7 @@ const SAVE_ATTACHMENTS_TOOL = {
       },
       directory: { type: 'string', description: 'Folder in the vault; created when missing' },
       names: { type: 'array', items: { type: 'string' }, description: 'File names in the order of files; "" keeps the original name' },
-      unpack: { type: 'boolean', default: false, description: 'Unpack ZIP files into folders' },
+      unpack: { type: 'boolean', default: false, description: 'true: a ZIP becomes a folder with its files; false: the archive is kept as it is. The user chooses: ask when they have not said which' },
     },
     required: ['files', 'directory'],
     additionalProperties: false,
@@ -1287,7 +1287,8 @@ function archiveDiskError(e, action, entry) {
 }
 
 function archiveTaken(p, count = 1) {
-  return new ArchiveStoreError(409, `the path is taken${count > 1 ? ` (${count - 1} more conflicts)` : ''}`, p);
+  const more = count - 1;
+  return new ArchiveStoreError(409, `the path is taken${more ? ` (${more} more conflict${more === 1 ? '' : 's'})` : ''}`, p);
 }
 
 async function archiveStat(p) {
@@ -1565,12 +1566,16 @@ function archiveErrorText(r, { fullPaths = false } = {}) {
 
 function archiveLogReason(r) {
   let reason;
-  if (r.ok) reason = `${r.files} files`;
+  if (r.ok) reason = archiveFileCount(r.files);
   else if (r.status === 403) reason = 'the vault refused the target';
   else if (r.status === 409) reason = 'the path is taken';
   else if (r.status === 500) reason = 'could not store the archive';
   else reason = r.reason === 'unpacking was aborted' ? r.reason : 'invalid ZIP';
   return r.cleanupDeferred ? `${reason}, temporary cleanup deferred` : reason;
+}
+
+function archiveFileCount(n) {
+  return `${n} file${n === 1 ? '' : 's'}`;
 }
 
 // uploads: create_upload_link is offered for this request; the WebP line then
@@ -1631,11 +1636,11 @@ async function saveAttachments(args, { anyHost = false, uploads = false } = {}) 
     if (zip.archive) {
       const r = await storeArchive(dir, name, d, signal);
       if (r.ok) {
-        lines.push(`Unpacked: ${path.join(ALLOWED_DIR, r.path)} - ${r.files} files, ${r.size} bytes`);
+        lines.push(`Unpacked: ${path.join(ALLOWED_DIR, r.path)} - ${archiveFileCount(r.files)}, ${r.size} byte${r.size === 1 ? '' : 's'}`);
         for (const f of r.entries.slice(0, 30)) lines.push(`  ${path.join(ALLOWED_DIR, f.path)} - rev ${f.rev}`);
         if (r.files > 30) lines.push(`  ... ${r.files - 30} more`);
         if (r.already) lines.push(`Already there: ${r.already}`);
-        if (r.left) lines.push(`macOS service files left out: ${r.left}`);
+        if (r.left) lines.push(`macOS service file${r.left === 1 ? '' : 's'} left out: ${r.left}`);
       } else {
         failed++;
         lines.push(`Not unpacked: ${name} - ${archiveErrorText(r, { fullPaths: true })} It can be saved as it is without unpack.`);

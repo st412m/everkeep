@@ -416,11 +416,15 @@ const $ = id => document.getElementById(id);
 const MAX_NUMBER = 20;
 
 function size(n) {
-  if (n < 1024) return n + " bytes";
+  if (n < 1024) return n + (n === 1 ? " byte" : " bytes");
   if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
   return (n / 1048576).toFixed(1) + " MB";
 }
-$("limits").textContent = "or drop them here - up to " + CFG.filesLeft + " files, " + size(CFG.maxBytes) + " each";
+
+function fileCount(n) {
+  return n + (n === 1 ? " file" : " files");
+}
+$("limits").textContent = "or drop them here - up to " + fileCount(CFG.filesLeft) + ", " + size(CFG.maxBytes) + " each";
 
 function tick() {
   const ms = deadline - performance.now();
@@ -512,7 +516,7 @@ function send(item, n) {
     if (saved !== null && j.status === "unpacked") {
       left--;
       stored++;
-      result(item, true, "unpacked " + j.files + " files into " + saved + (j.already ? " (" + j.already + " already there)" : ""));
+      result(item, true, "unpacked " + fileCount(j.files) + " into " + saved + (j.already ? " (" + j.already + " already there)" : ""));
     } else if (saved !== null && j.status === "saved") {
       left--;
       stored++;

@@ -22,11 +22,11 @@ const MAX_FILES = 2000;
 const CHUNK = 64 * 1024;
 const OPEN_READ = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
 const OMITTED = {
-  symlink: 'symlinks',
-  marker: 'policy markers',
-  trash: 'trash entries',
-  unreadable: 'unreadable entries',
-  special: 'non-file entries',
+  symlink: ['symlink', 'symlinks'],
+  marker: ['policy marker', 'policy markers'],
+  trash: ['trash entry', 'trash entries'],
+  unreadable: ['unreadable entry', 'unreadable entries'],
+  special: ['non-file entry', 'non-file entries'],
 };
 
 function visible(name) {
@@ -44,7 +44,11 @@ function disposition(name) {
 
 function omittedLine(omitted) {
   return Object.entries(OMITTED).filter(([key]) => omitted[key])
-    .map(([key, label]) => `${omitted[key]} ${label}`).join(', ');
+    .map(([key, [singular, plural]]) => `${omitted[key]} ${omitted[key] === 1 ? singular : plural}`).join(', ');
+}
+
+function byteCount(bytes) {
+  return `${bytes} byte${bytes === 1n ? '' : 's'}`;
 }
 
 function refusePath(p, reason) {
@@ -168,7 +172,7 @@ function linkAnswer(link, url) {
   const { files, expires, skipped } = link;
   const until = new Date(expires).toISOString().replace(/\.\d+Z$/, '').replace('T', ' ');
   const total = files.reduce((size, file) => size + file.size, 0n);
-  const lines = [`Download link for ${files.length} ${files.length === 1 ? 'file' : 'files'} (${total} bytes), valid until ${until} UTC.`];
+  const lines = [`Download link for ${files.length} ${files.length === 1 ? 'file' : 'files'} (${byteCount(total)}), valid until ${until} UTC.`];
   if (files.length === 1) lines.push(`${url}/${fileRoute(files[0], 0)}`);
   else {
     lines.push(`Download page: ${url}`, `Download all as ZIP: ${url}/all.zip`);
@@ -403,7 +407,7 @@ async function transfer(req, res, send, log) {
   } catch {
     res.destroy();
   } finally {
-    if (req.method === 'GET') log(`everkeep: download: ${state.bytes} bytes, ${outcome}`);
+    if (req.method === 'GET') log(`everkeep: download: ${byteCount(state.bytes)}, ${outcome}`);
   }
 }
 
@@ -460,7 +464,7 @@ function createDownloads({ publicUrl = null, oauthUrl = null, lifeMs = LIFE_MS }
 }
 
 function sizeLabel(bytes) {
-  if (bytes < 1024n) return `${bytes} bytes`;
+  if (bytes < 1024n) return byteCount(bytes);
   if (bytes < 1024n * 1024n) return `${(Number(bytes) / 1024).toFixed(1)} KB`;
   return `${(Number(bytes) / (1024 * 1024)).toFixed(1)} MB`;
 }

@@ -177,9 +177,11 @@ test('folder names, common prefixes, and the 30-entry limit with already and omi
   const varying = await zip({ 'varying/a.txt': 'a', 'other/b.txt': 'b' });
   assert.equal((await a.call([a.file('varying.zip', varying)], { unpack: true })).error, false);
   assert.equal(fs.readFileSync(path.join(dir, 'varying/varying/a.txt'), 'utf8'), 'a');
-  const single = await zip({ 'one.txt': '1' });
+  const single = await zip({ 'one.txt': '1', '.DS_Store': 'metadata' });
   for (const [name, folder] of [['.zip', 'archive'], ['a?b .zip', 'a_b']]) {
-    assert.ok((await a.call([a.file(name, single)], { unpack: true })).text.startsWith(`Unpacked: ${path.join(dir, folder)} `));
+    const result = await a.call([a.file(name, single)], { unpack: true });
+    assert.equal(result.text.split('\n')[0], `Unpacked: ${path.join(dir, folder)} - 1 file, 1 byte`);
+    assert.match(result.text, /macOS service file left out: 1$/);
     assert.equal(fs.readFileSync(path.join(dir, folder, 'one.txt'), 'utf8'), '1');
   }
 });
@@ -202,7 +204,7 @@ test('policy and conflict refusals leave the entire vault tree alone', async t =
   for (const [name, bytes, status, reason] of [
     ['ro', body, 403, /read-only/], ['broken', body, 403, /broken policy marker/], ['trash', trash, 403, /in the trash/],
     ['.vault-policy', body, 403, /policy marker/], ['same-root', body, 409, /same-root: the path is taken/],
-    ['same-parent', body, 409, /same-parent\/sub: the path is taken/], ['same-file', body, 409, /1 more conflicts/],
+    ['same-parent', body, 409, /same-parent\/sub: the path is taken/], ['same-file', body, 409, /1 more conflict\b/],
     ['same-dir', body, 409, /same-dir\/a\.txt: the path is taken/],
   ]) {
     const actual = await u.put(`${name}.zip`, bytes);
@@ -464,7 +466,7 @@ test('an archive in progress is saved after link expiry and after the client dis
   const body = await zip({ 'sensitive.txt': 'done' });
   const unpack = ZIP.unpack;
   t.mock.method(ZIP, 'unpack', async (...args) => { entered.resolve(); await released.promise; return unpack(...args); });
-  u.onLog(m => { if (m.includes('unpacked (1 files)')) logged.resolve(); });
+  u.onLog(m => { if (m.includes('unpacked (1 file)')) logged.resolve(); });
   const req = http.request(`${u.url}/private.zip?unpack=1`, { method: 'PUT', headers: { 'Content-Length': body.length }, agent: false });
   req.on('error', () => {});
   req.on('close', disconnected.resolve);
@@ -477,7 +479,7 @@ test('an archive in progress is saved after link expiry and after the client dis
   released.resolve();
   await logged.promise;
   assert.equal(fs.readFileSync(path.join(dir, 'private/sensitive.txt'), 'utf8'), 'done');
-  assert.ok(u.logs.includes(`everkeep: upload: ${body.length} bytes, unpacked (1 files)`));
+  assert.ok(u.logs.includes(`everkeep: upload: ${body.length} bytes, unpacked (1 file)`));
   const secret = new URL(u.url).pathname.split('/').pop();
   for (const line of u.logs) assert.doesNotMatch(line, new RegExp(`${secret}|private|sensitive|unpack=1|expired-cut`));
 });
@@ -507,7 +509,8 @@ test('the page captures the checkbox when queuing and numbers an archive name on
   const target = req => req.url.split('/').pop();
   const list = document.getElementById('list');
   const status = i => list.children[i].children[2].textContent;
-  ctx.add([{ name: 'ordinary.zip', size: 2 }]);
+  ctx.add([{ name: 'ordinary.zip', size: 1 }]);
+  assert.equal(status(0), '1 byte - sending');
   const checkbox = document.getElementById('unpack');
   checkbox.checked = true;
   ctx.add([{ name: '.zip', size: 2 }, { name: 'next.zip', size: 2 }]);
@@ -527,13 +530,16 @@ test('the page captures the checkbox when queuing and numbers an archive name on
   assert.equal(requests.length, 4, 'incomplete rollback does not try a different name');
 
   checkbox.checked = true;
-  ctx.add([{ name: 'photo.jpg', size: 4 }, { name: 'fake.zip', size: 4 }]);
+  ctx.add([{ name: 'photo.jpg', size: 4 }, { name: 'fake.zip', size: 4 }, { name: 'single.zip', size: 100 }]);
   assert.equal(target(requests[4]), 'photo.jpg?unpack=1');
   requests[4].respond(200, { ok: true, status: 'saved', path: 'files/photo.jpg' });
   assert.equal(status(3), 'saved as photo.jpg');
   assert.equal(target(requests[5]), 'fake.zip?unpack=1');
   requests[5].respond(200, { ok: true, status: 'saved', path: 'files/fake.zip', note: 'saved as a file because it has no ZIP signature' });
   assert.equal(status(4), 'saved as fake.zip - saved as a file because it has no ZIP signature');
+  assert.equal(target(requests[6]), 'single.zip?unpack=1');
+  requests[6].respond(200, { ok: true, status: 'unpacked', path: 'files/single', files: 1, already: 0 });
+  assert.equal(status(5), 'unpacked 1 file into single');
 });
 
 test('an attachment deadline cancels a queued archive and a write already underway finishes', async t => {

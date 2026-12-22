@@ -235,7 +235,8 @@ test('HEAD, empty file, name-independent routes and HTML attachment', async () =
 });
 
 test('relative page links, CSP, size labels and escaped names', async () => {
-  const escaped = put(['page', "look & 'here'.txt"], 'hello');
+  const escaped = put(['page', "look & 'here'.txt"], 'x');
+  assert.match((await make([escaped])).text, /^Download link for 1 file \(1 byte\),/);
   const link = await make([escaped, medium, large]);
   for (const suffix of ['', '/']) {
     const pageUrl = new URL(link.base + suffix + '?utm_source=chatgpt.com', link.urls[0]);
@@ -251,6 +252,7 @@ test('relative page links, CSP, size labels and escaped names', async () => {
     assert.match(csp, /default-src 'none'.*base-uri 'none'.*frame-ancestors 'none'/);
     assert.doesNotMatch(csp, /connect-src/);
     assert.match(page, /look &amp; &#39;here&#39;\.txt/);
+    assert.match(page, /<span class="size">1 byte<\/span>/);
     assert.match(page, /1\.5 KB/);
     assert.match(page, /1\.0 MB/);
     assert.match(page, /This link has expired/);
@@ -314,7 +316,7 @@ test('folder exclusions and named refusals include policy markers, trash, unread
     ? Promise.reject(Object.assign(new Error('unreadable'), { code: 'EACCES' }))
     : originalOpen(p, ...args));
   const r = await make([J('exclude')]);
-  assert.match(r.text, /2 policy markers, 1 trash entries, 1 unreadable entries/);
+  assert.match(r.text, /2 policy markers, 1 trash entry, 1 unreadable entry\b/);
   assert.deepEqual([...((await getZip(r.base)).files.keys())], ['exclude/good.txt']);
   await refused([marker], /policy marker/);
   await refused([trashFile], /in the trash/);
@@ -323,7 +325,7 @@ test('folder exclusions and named refusals include policy markers, trash, unread
   await refused([path.join(tmpDir(), 'outside')], /PATH_OUTSIDE_VAULT/);
   await refused([good, J('absent')], /ENOENT/);
   put(['nothing', '.vault-policy'], '{}');
-  await refused([J('nothing')], /No files to download\. Left out: 1 policy markers/);
+  await refused([J('nothing')], /No files to download\. Left out: 1 policy marker\b/);
   await refused([], /1 to 100/);
   await refused(Array(101).fill(good), /1 to 100/);
   assert.match((await make(Array(100).fill(good))).text, /1 file/);
@@ -335,7 +337,7 @@ test('symlinked folders are excluded and a link through an in-vault parent keeps
   const alias = J('symlinks', 'alias');
   fs.symlinkSync(path.dirname(original), alias, posix ? 'dir' : 'junction');
   const account = await make([J('symlinks')]);
-  assert.match(account.text, /1 symlinks/);
+  assert.match(account.text, /1 symlink\b/);
   assert.equal((await getZip(account.base)).files.size, 2);
   await refused([alias], /symlink/);
   const through = await make([path.join(alias, 'leaf.txt'), original]);
@@ -351,7 +353,7 @@ test('a symlink file is excluded, refused by name, and a symlink replacement inv
   const alternate = put(['file-links', 'alternate.txt'], 'two');
   const aliasFile = J('file-links', 'file-link');
   fs.symlinkSync(original, aliasFile, 'file');
-  assert.match((await make([J('file-links')])).text, /1 symlinks/);
+  assert.match((await make([J('file-links')])).text, /1 symlink\b/);
   await refused([aliasFile], /symlink/);
   const replace = await make([original]);
   fs.unlinkSync(original);
@@ -363,7 +365,7 @@ test('non-file entries and ZIP name collisions, header quoting, and question mar
   const fifo = J('fifo', 'pipe');
   put(['fifo', 'ok.txt'], 'ok');
   assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
-  assert.match((await make([J('fifo')])).text, /1 non-file entries/);
+  assert.match((await make([J('fifo')])).text, /1 non-file entry\b/);
   await refused([fifo], /not a file or folder/);
   const odd = put(['posix', 'a"b\n?;c.txt'], 'punctuation');
   const r = await make([odd]);
@@ -636,9 +638,11 @@ test('a configured prefix can begin with a link route name', async () => {
 test('download log contains bytes and outcome but no link, file name or vault path', { timeout: 30000 }, async t => {
   const { at, lines, logged } = await listenWithLogs(t, true);
   const link = await make([file], { at });
-  const r = await request('GET', link.direct + '?utm_source=chatgpt.com', { at });
+  const r = await request('GET', link.direct + '?utm_source=chatgpt.com', { at, headers: { range: 'bytes=0-0' } });
+  assert.equal(r.status, 206);
+  assert.equal(r.body.length, 1);
   await logged;
-  assert.deepEqual(lines.filter(isTransferLine), [`everkeep: download: ${r.body.length} bytes, sent`]);
+  assert.deepEqual(lines.filter(isTransferLine), ['everkeep: download: 1 byte, sent']);
   assert.ok(lines.some(l => isDownloadRequest(l) && l.includes('/download/***')));
   const log = lines.join('\n');
   assert.ok(!log.includes(link.base));
