@@ -14,6 +14,7 @@ const { escapeHtml } = require('../src/oauth-page.js');
 const A = require('../src/oauth.js');
 const { pkceChallenge } = require('../src/oauth-store.js');
 const { tmpDir } = require('./helpers.js');
+const CHATGPT_METADATA = require('./fixtures/oauth-client-chatgpt.json');
 
 const V = tmpDir();
 fs.writeFileSync(path.join(V, 'a.md'), 'hello\n');
@@ -30,7 +31,7 @@ const CIMD_REDIRECT = 'https://app.example.com/cb';
 const DCR_LOOPBACK = 'http://127.0.0.1/cb';
 const DCR_HTTPS = 'https://dcr.example/cb?keep=1';
 const LIST = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
-const CIMD_HINT = "If this server cannot reach the app's host (for example claude.ai from a region where it is unavailable), set oauth.cimd to false (env EVERKEEP_OAUTH_CIMD=false) and restart: apps then register themselves.";
+const CIMD_HINT = "If this server cannot reach the app's host (for example claude.ai or chatgpt.com), set oauth.cimd to false (env EVERKEEP_OAUTH_CIMD=false) and restart. Apps then register themselves.";
 const AS_NO_CIMD = '{"issuer":"https://notes.example.com","authorization_endpoint":"https://notes.example.com/oauth/authorize","token_endpoint":"https://notes.example.com/oauth/token","registration_endpoint":"https://notes.example.com/oauth/register","response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],"scopes_supported":["vault"],"authorization_response_iss_parameter_supported":true}';
 
 const csp = extra => `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'${extra ? ' ' + extra : ''}; frame-ancestors 'none'; base-uri 'none'`;
@@ -269,6 +270,54 @@ test('POST approve with the right token: 302 with code, state and iss; the code 
     assert.equal(s.oauth.store.listGrants()[0].client_name, 'Desk app');
   } finally {
     await s.close();
+  }
+});
+
+test('ChatGPT signs in with its published metadata and exchanges and refreshes tokens as a public client', async () => {
+  const { client_id: clientId, redirect_uris: [redirectUri] } = CHATGPT_METADATA;
+  const meta = await local((req, res) => {
+    assert.equal(req.url, '/oauth/client.json');
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(CHATGPT_METADATA));
+  });
+  const s = await start({ clientOptions: meta.fetchOptions });
+  try {
+    const discovery = await request(s.port, 'GET', '/.well-known/oauth-authorization-server');
+    assert.equal(discovery.status, 200, discovery.text);
+    assert.deepEqual(discovery.json.token_endpoint_auth_methods_supported, ['none']);
+    assert.equal(discovery.json.client_id_metadata_document_supported, true);
+
+    const verifier = newVerifier();
+    const page = await getAuthorize(s.port, authParams(clientId, redirectUri, { resource: PUB }, verifier));
+    assert.equal(page.status, 200, page.text);
+    assert.ok(page.text.includes('It calls itself ChatGPT.'), page.text);
+    const approved = await postAuthorize(s.port, { request_id: requestIdOf(page), token: TOKEN, action: 'approve' });
+    const callback = assertRedirect(approved, redirectUri);
+    const code = callback.searchParams.get('code');
+    assert.match(code, /^ekc_[A-Za-z0-9_-]{43}$/);
+    assert.equal(callback.searchParams.get('state'), 'st-1');
+
+    const exchanged = await tokenPost(s.port, {
+      grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: redirectUri, code_verifier: verifier, resource: PUB,
+    });
+    assert.equal(exchanged.status, 200, exchanged.text);
+    const listed = await request(s.port, 'POST', '/mcp', {
+      headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${exchanged.json.access_token}` },
+      body: JSON.stringify(LIST),
+    });
+    assert.equal(listed.status, 200, listed.text);
+    assert.equal(listed.json.result.tools.length, 20);
+
+    const refreshed = await tokenPost(s.port, {
+      grant_type: 'refresh_token', client_id: clientId, refresh_token: exchanged.json.refresh_token, resource: PUB,
+    });
+    assert.equal(refreshed.status, 200, refreshed.text);
+    assert.ok(refreshed.json.access_token && refreshed.json.refresh_token, refreshed.text);
+    assert.notEqual(refreshed.json.refresh_token, exchanged.json.refresh_token);
+    assert.equal(s.oauth.store.listGrants()[0].client_name, 'ChatGPT');
+  } finally {
+    await s.close();
+    await meta.close();
   }
 });
 

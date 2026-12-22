@@ -9,6 +9,7 @@ const net = require('net');
 const C = require('../src/oauth-clients.js');
 const O = require('../src/oauth-store.js');
 const { tmpDir } = require('./helpers.js');
+const CHATGPT_METADATA = require('./fixtures/oauth-client-chatgpt.json');
 
 const HOST = 'app.example.com';
 const CC_REDIRECTS = ['http://localhost/callback', 'http://127.0.0.1/callback'];
@@ -108,6 +109,36 @@ test('redirectUriProblem and redirectAllowed', () => {
   assert.equal(C.redirectAllowed(CC_REDIRECTS, 'http://localhost:3118/callback?x=1'), false);
   assert.equal(C.redirectAllowed(WEB, 'https://claude.ai:444/api/mcp/auth_callback'), false);
   assert.equal(C.redirectAllowed(['http://localhost/callback'], 'http://127.0.0.1:3118/callback'), false);
+});
+
+test('the published ChatGPT document is accepted for public-client sign-in', () => {
+  assert.deepEqual(C.checkMetadata(CHATGPT_METADATA, CHATGPT_METADATA.client_id), {
+    ok: true,
+    client: {
+      client_id: 'https://chatgpt.com/oauth/client.json',
+      client_name: 'ChatGPT',
+      redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'],
+      kind: 'cimd',
+      host: 'chatgpt.com',
+    },
+  });
+});
+
+test('the supported token authentication methods must be strings and include none', () => {
+  for (const [methods, legacyMethod] of [
+    [['private_key_jwt'], 'private_key_jwt'],
+    [[], 'private_key_jwt'],
+    ['none', 'private_key_jwt'],
+    [null, 'private_key_jwt'],
+    [['none', 42], 'private_key_jwt'],
+    [['private_key_jwt'], 'none'],
+  ]) {
+    const doc = { ...CHATGPT_METADATA, token_endpoint_auth_methods_supported: methods, token_endpoint_auth_method: legacyMethod };
+    assert.deepEqual(C.checkMetadata(doc, doc.client_id), {
+      ok: false,
+      reason: 'token_endpoint_auth_methods_supported must be an array of strings that includes none',
+    }, JSON.stringify([methods, legacyMethod]));
+  }
 });
 
 test('a valid document from a local server is accepted and cached for its max-age', async () => {

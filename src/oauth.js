@@ -28,7 +28,7 @@ const AUTH_REQUESTS_MAX = 1000;
 const WRONG_TOKEN_PER_REQUEST = 5;
 const WRONG_TOKEN_WINDOW_MS = 10 * 60_000;
 const WRONG_TOKEN_MAX = 20;
-const CIMD_HINT = "If this server cannot reach the app's host (for example claude.ai from a region where it is unavailable), set oauth.cimd to false (env EVERKEEP_OAUTH_CIMD=false) and restart: apps then register themselves.";
+const CIMD_HINT = "If this server cannot reach the app's host (for example claude.ai or chatgpt.com), set oauth.cimd to false (env EVERKEEP_OAUTH_CIMD=false) and restart. Apps then register themselves.";
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 // Names and paths derived from oauth.public_url.

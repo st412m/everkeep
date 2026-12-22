@@ -10,7 +10,7 @@ How Everkeep lets an app sign in with OAuth instead of carrying the token: turni
 - [How long a sign-in lasts](#how-long-a-sign-in-lasts)
 - [Listing and ending sign-ins](#listing-and-ending-sign-ins)
 - [Apps Everkeep accepts](#apps-everkeep-accepts)
-- [When claude.ai is unreachable from the server](#when-claudeai-is-unreachable-from-the-server)
+- [When Everkeep cannot fetch client metadata](#when-everkeep-cannot-fetch-client-metadata)
 - [Where it is stored](#where-it-is-stored)
 
 ## What it is
@@ -40,7 +40,7 @@ The address must start with `https://` (`http://` only for `localhost`, `127.0.0
 |---|---|---|---|
 | `oauth.public_url` | `EVERKEEP_OAUTH_PUBLIC_URL` | none: OAuth off | The address of `/mcp` as clients see it. |
 | `oauth.private_path` | | `true` | `false` turns the secret path off: `/private_<token>/mcp` then answers 404. |
-| `oauth.cimd` | `EVERKEEP_OAUTH_CIMD` | `true` | `false`: apps must register themselves; see [When claude.ai is unreachable from the server](#when-claudeai-is-unreachable-from-the-server). |
+| `oauth.cimd` | `EVERKEEP_OAUTH_CIMD` | `true` | Set to `false` to make apps register themselves. See [When Everkeep cannot fetch client metadata](#when-everkeep-cannot-fetch-client-metadata). |
 
 With OAuth on, the start lines on stderr gain a line that names the address and the number of sign-ins:
 
@@ -143,17 +143,17 @@ revoked 1 sign-in(s): a9b1d0e873cc
 - the address uses `https` on the default port, names a host and not an IP address, has a path, and carries no user name, password, query or fragment;
 - every address the host name resolves to is public: private, local, link-local (cloud metadata), reserved and multicast addresses are refused;
 - the answer comes within 5 seconds, is at most 64 KiB, is `200` with `application/json`, and is not a redirect: redirects are not followed;
-- the document names the same client id, 1 to 20 redirect addresses (`https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`), and no client secret.
+- the document names the same client id, lists 1 to 20 redirect addresses (`https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`), and supports the public-client authentication method `none`. If the document lists supported methods, that list must include `none`. Otherwise the single method must be `none` or omitted.
 
 A document is kept as long as its `Cache-Control` header allows, at most a day (5 minutes when it says nothing). A failed fetch is kept for 30 seconds. Everkeep fetches at most 30 documents a minute.
 
 **Any other app registers itself** at `/oauth/register` (dynamic client registration). Only public clients, without a client secret, are accepted. At most 100 registered apps are kept; when a new one comes, the oldest without a sign-in is removed first. At most 10 registrations a minute are accepted.
 
-## When claude.ai is unreachable from the server
+## When Everkeep cannot fetch client metadata
 
-From some regions claude.ai answers every request with a redirect to a page that says it is not available there. An Everkeep in such a place cannot fetch Claude's client metadata document. The sign-in page then says `Unknown app` with `client metadata document: redirects are not followed`, or with a connection error, and adds a hint about `oauth.cimd`.
+If Everkeep cannot fetch the app's client metadata document, the sign-in page says `Unknown app` and gives the reason. From some regions, claude.ai redirects the request and the page says `client metadata document: redirects are not followed`. When chatgpt.com refuses the request with HTTP 403, the page says `client metadata document: status 403`.
 
-The fix: set `oauth.cimd` to `false` in the config file (`"oauth": { "public_url": "…", "cimd": false }`) or `EVERKEEP_OAUTH_CIMD=false`, and restart. Claude then registers itself with Everkeep instead. Claude keeps Everkeep's discovery documents for about five minutes, so wait that long before you add the connector again.
+Set `oauth.cimd` to `false` in the config file (`"oauth": { "public_url": "…", "cimd": false }`) or set `EVERKEEP_OAUTH_CIMD=false`, then restart Everkeep. Add the connector again so the app registers itself. For Claude, wait about five minutes before adding it again because Claude caches Everkeep's discovery documents.
 
 ## Where it is stored
 

@@ -162,8 +162,13 @@ function checkMetadata(doc, clientId) {
     const problem = redirectUriProblem(u);
     if (problem !== null) return refuse(problem);
   }
-  if (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== 'none')
+  const methods = doc.token_endpoint_auth_methods_supported;
+  if (methods !== undefined) {
+    if (!Array.isArray(methods) || !methods.every(method => typeof method === 'string') || !methods.includes('none'))
+      return refuse('token_endpoint_auth_methods_supported must be an array of strings that includes none');
+  } else if (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== 'none') {
     return refuse('only token_endpoint_auth_method none is supported');
+  }
   if (doc.grant_types !== undefined && !(Array.isArray(doc.grant_types) && doc.grant_types.includes('authorization_code')))
     return refuse('grant_types must include authorization_code');
   if (doc.response_types !== undefined && !(Array.isArray(doc.response_types) && doc.response_types.includes('code')))

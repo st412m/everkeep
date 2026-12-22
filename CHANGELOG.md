@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Fixed OAuth sign-in from ChatGPT, which showed `Unknown app` when it used its client metadata document.
 - When a copy fails in `save_attachments` or an upload, Everkeep leaves a file placed at the target by another writer alone.
 
 ### Security
